@@ -754,6 +754,19 @@ fn a_live_block_for_a_log_comes_at_most_so_often() {
 }
 
 #[test]
+fn a_live_block_starts_anew_after_its_end() {
+    let run = capture(Mode::Agent, || {
+        let mut live = Live::new();
+        live.draw(|| clikit::kv(&[("a", "1"), ("b", "2")]));
+        live.end();
+        live.end(); // nothing is left to print
+        live.draw(|| clikit::kv(&[("a", "1")])); // the same line again, but in a new block
+        live.end();
+    });
+    assert_eq!(run.err, "a: 1\nb: 2\na: 1\n");
+}
+
+#[test]
 fn a_live_block_keeps_the_width_and_the_environment_around_it() {
     let run = Session::new(Mode::Rich).width(24).env("NO_COLOR", "1").env("CLI_QUIET", "1").run(|| {
         let mut live = Live::new();

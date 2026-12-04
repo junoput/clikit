@@ -4683,6 +4683,17 @@ $ timeline "\e[2mearly\e[0m|a|x" "much later|a|y"
 |     \e[2mearly\e[0m                    much later
 |  a  ●─────────────────────────────────●
 
+[rich] timeline: a coloured when at the end of the axis, and a coloured track name that is the longest
+% COLUMNS=40
+% NO_COLOR=1
+$ timeline "early|a|x" "\e[2mmuch later\e[0m|a|y"
+$ timeline "1|\e[31mcoloured\e[0m|x" "2|short|y"
+|     early                    \e[2mmuch later\e[0m
+|  a  ●─────────────────────────────────●
+|            1                          2
+|  \e[31mcoloured\e[0m  ●
+|  short                                ●
+
 [rich] timeline: coloured track names along an axis
 % COLUMNS=40
 % NO_COLOR=1
