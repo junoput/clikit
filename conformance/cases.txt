@@ -4673,6 +4673,16 @@ $ timeline -v "1|a|\e[32mok\e[0m" "2|bb|plain" "3|\e[31mc\e[0m|\e[1mbold\e[0m"
 |    ●    2  bb  plain
 |      ●  3  \e[31mc\e[0m   \e[1mbold\e[0m
 
+[rich] timeline: a coloured when keeps the columns straight
+% NO_COLOR=1
+% COLUMNS=40
+$ timeline -v "\e[2mearly\e[0m|a|x" "much later|a|y"
+$ timeline "\e[2mearly\e[0m|a|x" "much later|a|y"
+|  ●  \e[2mearly\e[0m       a  x
+|  ●  much later  a  y
+|     \e[2mearly\e[0m                    much later
+|  a  ●─────────────────────────────────●
+
 [rich] timeline: coloured track names along an axis
 % COLUMNS=40
 % NO_COLOR=1

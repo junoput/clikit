@@ -152,7 +152,7 @@ Durations (`3m 07s`), sizes (`27.9 GB`), stopwatches, the terminal's width, whet
 | Rust (1.75+) | [`rust/`](rust/README.md) | programs, with or without clap | a git dependency on this repository |
 
 Both print the same bytes for the same call. [`SPEC.md`](SPEC.md) is the contract, and
-[`conformance/cases.txt`](conformance/cases.txt) holds 491 cases that both test suites run.
+[`conformance/cases.txt`](conformance/cases.txt) holds 492 cases that both test suites run.
 
 ## Try it
 
