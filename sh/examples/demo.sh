@@ -92,7 +92,46 @@ demo_lists() {
           "📱 Kitchen tablet | $(cli_style green online) | 00008030-000123456789ABCD" \
           "A phone with a rather long name, longer than fits here | $(cli_style red failed) | 00008150-001A2B3C4D5E6F78" \
           "日本語の名前 | $(cli_style dim never) | 00008101-000A1B2C3D4E5F60"'
+  cli_hint "A sparkline and a meter fit in a cell: how something went, and how full something is. The bar takes"
+  cli_hint "the colour around it, and an agent gets the numbers instead:"
+  try 'cli_table "Stream | Now | Lately | Buffer" \
+          "camera | 30 /s | $(cli_spark 30 29 30 12 11 13 28 30) | $(cli_meter 3.2 8)" \
+          "lidar  | 9 /s  | $(cli_spark 10 10 9 10 - 10 10 9) | $(cli_style yellow "$(cli_meter 7.1 8)")"'
   cli_hint "Each stream is judged on its own: in \"demo.sh lists | cat\" the tables are plain and these hints keep their look."
+}
+
+camera_rate() {  # TICK → $RATE   the frames a camera delivered in that second: steady, with a bad patch in the middle
+  if [ "$1" -ge 10 ] && [ "$1" -le 13 ]; then RATE=$((11 + $1 % 3)); else RATE=$((30 - ($1 * 7) % 4)); fi
+}
+
+streams() {  # TICK   the block: a table with a sparkline and a meter in its cells
+  local state buffer
+  camera_rate "$1"
+  if [ "$RATE" -lt 20 ]; then state=$(cli_style yellow lagging); else state=$(cli_style green ok); fi
+  buffer=$(cli_meter -w 12 "$1" 24)
+  if [ "$1" -gt 18 ]; then buffer=$(cli_style yellow "$buffer"); fi
+  cli_table "Stream | Rate | Last 20 | State" \
+    "camera | $RATE /s | $(cli_spark -w 20 "${CAMERA[@]}") | $state" \
+    "lidar | $((10 - $1 % 2)) /s | $(cli_spark -w 20 "${LIDAR[@]}") | $(cli_style green ok)"
+  cli_kv buffer "$buffer" elapsed "$1 s"
+}
+
+demo_live() {
+  local tick=0
+  CAMERA=() LIDAR=()
+  cli_header "A block that is redrawn in place"
+  cli_hint "Any content can be the block: here a table with a sparkline and a meter in its cells. A log gets"
+  cli_hint "the block now and then, and an agent only the rows that changed."
+  printf '%s> %s%s\n' "$CLI_DIM" 'cli_live streams "$tick"      # every second; then: cli_live_done' "$CLI_RESET"
+  while [ "$tick" -lt 24 ]; do
+    tick=$((tick + 1))
+    camera_rate "$tick"; CAMERA+=("$RATE"); LIDAR+=("$((10 - tick % 2))")
+    cli_live streams "$tick"
+    if [ "$tick" -eq 12 ]; then cli_warn "A message goes above the block, not through it"; fi
+    work 0.15
+  done
+  cli_live_done
+  cli_ok "Recording saved"
 }
 
 demo_time() {
@@ -297,6 +336,18 @@ backups() {  # the snapshots of three devices: WHEN | TRACK | LABEL | FROM
 ROWS
 }
 
+morning() {  # a morning of builds and deploys: WHEN | TRACK | LABEL | FROM | UNTIL
+  cat <<EOF
+2026-11-12 09:00 | build    | nightly         |         | 2026-11-12 09:40
+2026-11-12 09:45 | deploys  | v2.3.9
+2026-11-12 10:05 | build    | pull request 41 |         | 2026-11-12 10:30
+2026-11-12 10:35 | deploys  | v2.4.0
+2026-11-12 10:50 | incident | $(cli_style red "database down") | deploys | 2026-11-12 11:20
+2026-11-12 11:25 | deploys  | v2.4.1
+2026-11-12 11:30 | build    | release         |         | ...
+EOF
+}
+
 demo_timeline() {
   cli_header "Timelines"
   cli_hint "Rows are \"WHEN | TRACK | LABEL | FROM\". These are the snapshots of three devices:"
@@ -323,6 +374,10 @@ demo_timeline() {
   try 'cli_timeline "v1.0 | stable | " "v1.1 | stable | " "v2.0-beta | next | | stable" "v1.2 | stable | " "v2.0 | stable | | next"'
   cli_hint "Without track names it is one line:"
   try 'cli_timeline -v "09:15 | | Breakfast" "12:40 | | Lunch" "19:05 | | Dinner"'
+  cli_hint "A fifth cell says until when: the row is a span, and a track of spans shows the gaps between them."
+  cli_hint "\"...\" is a span that is still open: it runs up to now (-n). A label may be coloured:"
+  try 'morning | cli_timeline -n "2026-11-12 12:00"'
+  try 'morning | cli_timeline -n "2026-11-12 12:00" -v'
 }
 
 FILES=(  # what a backup holds: PATH | NOTE
@@ -371,6 +426,7 @@ section layout "Headers, boxes, rules"
 section lists "Lists, key/values, tables"
 section timeline "Events on tracks: along a time axis, or one per row"
 section tree "Trees of paths or files, and walking through one"
+section live "A block of any content, redrawn in place"
 section time "Stopwatches, countdown, durations"
 section progress "Progress bars, tasks under one total, spinner"
 section prompts "Input, selectors, confirm, password"

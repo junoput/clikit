@@ -137,7 +137,9 @@ Run `./cli.sh` for this list with each function's arguments.
 | `cli_list [-n] ITEM...` | bullets, or numbers with `-n` |
 | `cli_kv KEY VALUE...` | aligned `key: value` lines |
 | `cli_table [-s SEP] [-a ALIGN] [-k COLUMN]... [-b] [-H] HEADER ROW...` | columns; cells split on `\|` by default |
-| `cli_timeline [-v] [-r] [-s SEP] ROW...` | events on tracks, along a time axis or one per row |
+| `cli_timeline [-v] [-r] [-n NOW] [-s SEP] ROW...` | events and spans on tracks, along a time axis or one per row |
+| `cli_spark [-w WIDTH] VALUE...` | a sparkline for a cell: `▁▄████`; an agent gets `30 (0..31)` |
+| `cli_meter [-w WIDTH] VALUE MAX` | a level against a limit, for a cell: `████░░░░░░`; an agent gets `3.2/8` |
 | `cli_tree [-d DEPTH] [-s SEP] ROW...` | a tree of paths; a row is `PATH\|NOTE` |
 | `cli_tree [-a] [-d DEPTH] -p DIR` | the files under a directory as a tree |
 | `cli_indent [N]` | indent stdin |
@@ -195,6 +197,26 @@ git log --date=short --format='%ad%x09main%x09%s' | cli_timeline -v -r -s "$(pri
     ╰─●  2026-09-14  iPhone 15  combined with iPad
 ```
 
+A fifth cell, `UNTIL`, makes the row a span: something that lasted. A track with spans shows the
+gaps between them. `...` is a span that is still open: it runs to `-n NOW`, or without that to
+the end of the axis. Cells may be coloured.
+
+```sh
+cli_timeline -n 70 "0  | pass     | first  |      | 40" "12 | markers | A" "30 | markers | B" \
+                   "44 | pass     | second |      | 52" \
+                   "52 | tracking | $(cli_style red lost) | pass | 58" \
+                   "58 | pass     | third  |      | ..."
+```
+
+```
+            0                                                       70
+  pass      ╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸  ╺━━━━━╸    ╺━━━━━━━━━▸
+  markers             ●─────────────●                 │
+  tracking                                            ╺━━━━╸
+```
+
+![Builds as bars with gaps between them, deploys as dots, an incident as a bar hanging from a deploy](../docs/img/spans.svg)
+
 `WHEN` is a date (`2026-03-14`, with `09:30` or `09:30:00` after it if you like), a whole number,
 or any text. Dates and numbers are sorted and spaced by their value, and the axis labels itself
 in years, months, days or hours. With text, rows keep the order you gave them. An agent gets
@@ -248,8 +270,33 @@ are off.
 | `cli_task_done [-t SECONDS] NAME`, `cli_task_fail NAME [TEXT]`, `cli_task_skip NAME` | how a task ended |
 | `cli_tasks_done` | end the group; exit status 1 if a task failed |
 | `cli_spin LABEL CMD...` | spinner while the command runs; its output shows only if it fails |
+| `cli_live [-e SECONDS] CMD...` | what the command prints takes the place of what the call before drew |
+| `cli_live_done` | end that block; its last state stays |
 
 `cli_spin` runs the command in the current shell, so it can be one of your own functions.
+
+**A block that is redrawn in place.** Any content: a table of live figures, some key-values.
+`cli_spark` and `cli_meter` give cells that show how a figure went and how full something is.
+
+```sh
+status() {
+  cli_table "Stream | Rate | Lately | Disk" \
+    "camera | $rate /s | $(cli_spark -w 20 "${rates[@]}") | $(cli_style yellow "$(cli_meter "$used" 8)")"
+  cli_kv elapsed "$SECONDS s"
+}
+while read -r rate used; do
+  rates+=("$rate")
+  cli_live status              # or one of this library's functions: cli_live kv rate "$rate /s"
+done
+cli_live_done
+```
+
+![A table of two streams with sparklines, a buffer meter and a clock, updating in place under a warning](../docs/img/live.svg)
+
+At a terminal the block is redrawn in place, and status lines go above it. A log gets it when
+it is first drawn, then at most every 5 seconds (`-e SECONDS`), and its last state at the end;
+an agent gets, at those moments, only the lines that were not in the block it saw last. The
+block goes to standard error, like a bar.
 
 **Several tasks, one total.** A job in stages, or jobs running side by side, with a bar for the
 whole. Give each task a weight if they are not the same size:
@@ -410,9 +457,13 @@ untouched, so it can do its own parsing.
 
 ## Limits
 
-- `cli_table`, `cli_kv` and `cli_box` measure what a terminal shows: colour codes take no room,
-  emoji and CJK two columns. `cli_timeline` and `cli_tree` count characters, so text given to
-  them must be plain. A coloured cell that has to be cut loses its colour.
+- `cli_table`, `cli_kv`, `cli_box`, `cli_timeline` and `cli_tree` measure what a terminal shows:
+  colour codes take no room, emoji and CJK two columns. A coloured cell that has to be cut loses
+  its colour.
+- `cli_spark` and `cli_meter` round to three decimals and stop at a million million. They take
+  each value as one argument: in zsh, `$values` is one word, so keep them in an array.
+- `cli_live` runs the command in a subshell, to catch what it prints: variables it sets are
+  gone afterwards. One block at a time, and not together with a bar or a group of tasks.
 - A timeline does not know time zones or calendars other than the Gregorian one: the zone in
   `2026-03-14T09:30+01:00` is read and ignored.
 - Along the axis, a link between two events that fall in the same column is hidden by them.
@@ -420,7 +471,7 @@ untouched, so it can do its own parsing.
 - `cli_tree -p` does not follow symbolic links to directories; `cli_browse` opens them when asked.
 - A tree does not mark what a directory holds before it is opened, and a file name with a
   newline in it breaks the drawing.
-- While a bar or a group of tasks is on the screen, status lines (`cli_info`, `cli_warn`,
+- While a bar, a group of tasks or a `cli_live` block is on the screen, status lines (`cli_info`, `cli_warn`,
   `cli_hint`, ...) go above it. Anything else (`cli_table`, a command's own output) lands in the
   middle of it: finish the bar first, or keep that output for afterwards.
 - At a terminal a group of tasks redraws at most every 80 ms, except on bash 3.2, which has no

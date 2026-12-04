@@ -75,8 +75,11 @@ each call in each mode.
 | `table(&rows)` | `cli_table` | the first row is the header; numbers are right-aligned |
 | `Table::new().border(true).align("lrc").header(false).print(&rows)` | `cli_table -b -a lrc -H` | a table with options |
 | `Table::new().keep("Id").print(&rows)` | `cli_table -k Id` | a column that is never cut when the table is too wide |
-| `timeline(&rows)` | `cli_timeline` | events on tracks along a time axis; a row is `[when, track, label, from]` |
+| `timeline(&rows)` | `cli_timeline` | events on tracks along a time axis; a row is `[when, track, label, from, until]` |
 | `Timeline::new().vertical(true).newest_first(true).print(&rows)` | `cli_timeline -v -r` | one row per event |
+| `Timeline::new().now(when).print(&rows)` | `cli_timeline -n NOW` | where a span that is still open (`until` is `...`) ends |
+| `spark(&values, width)` | `cli_spark` | a sparkline as a `String`, for a cell: `▁▄████`; an agent gets `30 (0..31)` |
+| `meter(value, max, width)` | `cli_meter` | a level against a limit as a `String`: `████░░░░░░`; an agent gets `3.2/8` |
 | `tree(&rows)` | `cli_tree` | a tree of paths; a row is `[path, note]` |
 | `tree_dir(dir)`, `Tree::new().depth(2).hidden(true).print_dir(dir)` | `cli_tree -p` | the files under a directory as a tree |
 | `style("bold red", text)` | `cli_style` | returns the styled `String` |
@@ -92,6 +95,7 @@ each call in each mode.
 | `task.note(text)` | `cli_task_note` | a few words next to a task: what it is doing, or, once it has ended, what came of it |
 | `task.skip()` | `cli_task_skip` | the task was not needed: `– name  skipped`, done for the total |
 | `tasks.started(ago)`, `task.started(ago)`, `task.done_in(took)` | `-t SECONDS` | times that are known, for joining work already running |
+| `Live::new().every(duration)`, `.draw(\|\| ...)`, `.end()` | `cli_live`, `cli_live_done` | a block of any content, redrawn in place |
 | `spin(label, \|\| -> Result)` | | a spinner around a closure |
 | `spin_command(label, &mut Command)` | `cli_spin` | a spinner around a program; its output shows only if it fails |
 | `select`, `multiselect`, `confirm`, `input`, `password`, `pause` | `cli_select` ... | prompts; they return `Result<_, PromptError>` |
@@ -106,6 +110,9 @@ each call in each mode.
 | `mode_guard()` | | puts the mode back when dropped: one line of your own prompt with `--agent` stays one line |
 | `has(program)`, `require(&programs)` | `cli_has`, `cli_require` | is a program installed |
 | `split_words(line)` | | split a line the way a shell would |
+| `Sink::new(mode).width(n)`, `.run(\|\| ...)`, `.handle()`, `.take()`, `.finish()` | | print into a buffer instead of the terminal, from any thread |
+| `spans(text)`, `Screen::new()`, `.feed(text)`, `.lines()` | | rich output as runs of text with a style and a role |
+| `Help::new(name).command(Cmd::new(..)).option(Opt::new(..))`, `.print()`, `.print_for(&path)`, `.unknown(word)` | `cli_app`, `cli_cmd`, `cli_opt` | help pages from plain data, without clap |
 
 A timeline shows events over time. A track is whatever the events belong to: a device, a branch,
 an album. The optional fourth cell names the track that an event continues or merges.
@@ -138,6 +145,69 @@ Timeline::new().vertical(true).print(&snapshots);     // one row per event, as l
 `when` is a date (`2026-03-14`, `2026-03-14 09:30`), a whole number, or any text. Dates and
 numbers are sorted and spaced by their value; with text, rows keep their order. Agents get the
 events in order as tab-separated rows.
+
+A fifth cell says until when: the row is a span, something that lasted. A track with spans
+shows the gaps between them. `...` is a span that is still open; it runs to `now`, or without
+one to the end of the axis. A cell may be coloured.
+
+```rust
+let lost = clikit::style("red", "lost");
+Timeline::new().now("70").print(&[
+    vec!["0", "pass", "first", "", "40"],
+    vec!["12", "markers", "A"],
+    vec!["30", "markers", "B"],
+    vec!["44", "pass", "second", "", "52"],
+    vec!["52", "tracking", lost.as_str(), "pass", "58"],
+    vec!["58", "pass", "third", "", "..."],
+]);
+```
+
+```
+            0                                                       70
+  pass      ╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸  ╺━━━━━╸    ╺━━━━━━━━━▸
+  markers             ●─────────────●                 │
+  tracking                                            ╺━━━━╸
+```
+
+![Builds as bars with gaps between them, deploys as dots, an incident as a bar hanging from a deploy](../docs/img/spans.svg)
+
+`spark` and `meter` return a `String` to put in a cell of a table or a `kv`: how a figure went
+lately, and how full something is.
+
+```rust
+let rates = [30.0, 29.0, 30.0, 12.0, f64::NAN, 28.0];      // a value that is not a number is a gap
+clikit::table(&[
+    ["Stream".to_string(), "Lately".to_string(), "Disk".to_string()],
+    ["camera".to_string(), clikit::spark(&rates, 20), clikit::style("yellow", clikit::meter(7.1, 8.0, 10))],
+]);
+```
+
+![A table whose cells hold a sparkline of recent values and a coloured meter of a buffer](../docs/img/spark.svg)
+
+The sparkline's scale runs from the smallest value to the largest and always includes 0;
+`width` keeps the last so many values (0: all). The meter has no colour of its own, so it takes
+the one around it.
+
+`Live` is a block of any content that is drawn again in the place of what it drew before.
+
+```rust
+let mut block = clikit::Live::new();                       // .every(Duration) for logs: default 5 s
+while let Some(state) = next() {
+    block.draw(|| {
+        clikit::table(&state.rows);
+        clikit::kv(&[("elapsed", state.elapsed)]);
+    });
+}
+block.end();                                               // or drop it: the last state stays
+```
+
+![A table of two streams with sparklines, a buffer meter and a clock, updating in place under a warning](../docs/img/live.svg)
+
+At a terminal the block is redrawn in place and what else this crate prints goes above it. A
+log gets the block when it is first drawn, then at most every five seconds, and its last state
+at the end. An agent gets, at those moments, only the lines that were not in the block it saw
+last. The block is status: it goes to standard error. One live thing at a time: not together
+with a `Progress` or a `Tasks` group.
 
 A tree shows anything that nests: paths with an optional note, or the files under a directory.
 `browse` lets a person walk through the same tree with the arrow keys.
@@ -213,6 +283,73 @@ clikit::wizard(
 
 Each step offers the earlier answer as the default, so going back shows what was chosen.
 
+## Into a buffer, and as styled runs
+
+A program with a window of its own (a terminal UI, a GUI pane) prints into a `Sink` instead of
+the terminal. A sink has its own mode, width and environment, and nothing in it comes from the
+process: not `NO_COLOR`, not the size of the real terminal.
+
+```rust
+use clikit::{Mode, Role, Sink};
+
+let sink = Sink::new(Mode::Rich).width(40);
+sink.run(|| clikit::ok("Built"));                          // on this thread
+
+let pane = sink.handle();                                  // Clone + Send
+std::thread::spawn(move || pane.enter(|| clikit::warn("2 files skipped"))).join().unwrap();
+
+let printed = sink.take();                                 // what came since the last take
+for line in clikit::spans(&printed.err) {
+    for run in line {
+        // run.text, and run.style: color, bold, dim, ... and a role to pick your own colour by
+        let _error = run.style.role() == Some(Role::Error);
+    }
+}
+```
+
+- `Tasks`, `Task`, `Progress` and `Live` remember the sink they were made in, and report to it
+  from whichever thread they are moved to. Other calls print into the sink of the thread they
+  run on: take it along with `Handle::current()` or `sink.handle()`, and `handle.enter(|| ...)`.
+- `.on_write(|stream, text| ...)` hands over every piece the moment it is printed, instead of
+  keeping it; `.stdin(text)` is what prompts read, and they never wait for a terminal.
+- `spans` turns rich output into lines of runs. A `Screen` does the same for output that keeps
+  coming: feed it each piece and ask for `.lines()`; what was redrawn in place (bars, tasks, a
+  live block) is where a terminal would show it, so there is nothing to parse.
+- Roles come from the colours this crate gives its own output: green is `Ok`, red `Error`,
+  yellow `Warning`, blue `Info`, cyan `Accent`, dimmed or grey `Muted`. The colours of timeline
+  tracks, and colours you chose yourself with `style`, map the same way and may mean nothing.
+
+![What a sink holds, shown in a box, and the same output as a table of runs with their style and role](../docs/img/embed.svg)
+
+## Help pages without clap
+
+For a program that parses its own commands, say what they are as plain data:
+
+```rust
+use clikit::{Cmd, Help, Opt};
+
+let page = Help::new("todo")
+    .version("1.0.0")
+    .about("A tiny todo list")
+    .option(Opt::new("-v, --verbose", "Say more"))
+    .command(
+        Cmd::new("add", "Add a task")
+            .args("<text>")
+            .option(Opt::new("-p, --priority <n>", "1 (high) to 3 (low)").default_value("2"))
+            .example("todo add \"Buy milk\" -p 1"),
+    )
+    .command(Cmd::new("list", "Show the tasks"));
+
+page.print();                                  // the whole page: sections for people, one compact page for an agent
+page.print_for(&["add"]);                      // one command; commands may hold commands
+std::process::exit(page.unknown("lst"));       // error: unknown command 'lst'; commands: add list    (status 2)
+```
+
+`page.complete(before)` gives the words that could come next on a command line, for the
+completer of an `Editor`. The pages are the ones the shell implementation prints, and the ones
+the clap integration gives an agent: `clikit::clap::page(&command)` builds a `Help` from a clap
+command.
+
 ## With clap
 
 clap keeps parsing arguments and printing the help that people read. The `clap` feature adds:
@@ -282,8 +419,9 @@ let run = Session::new(Mode::Agent).stdin("production\n").run(|| {
 assert_eq!(run.err, "Deploy to: production\nok: Deployed to production\n");
 ```
 
-Only what goes through this crate is captured, on the calling thread. Your own `println!` is not;
-use `clikit::testing::print` for output a test needs to see.
+Only what goes through this crate is captured. Your own `println!` is not; use `clikit::print`
+for output a test needs to see. A `Session` is a `Sink` (above) under another name: what holds
+for threads there holds here.
 
 ## Limits
 
@@ -293,15 +431,17 @@ use `clikit::testing::print` for output a test needs to see.
   prompts are the numbered, line-based ones. Windows is untested.
 - Wide characters (CJK, emoji) in a line that is longer than the terminal put the cursor of
   the line editor in the wrong place.
-- `table`, `kv` and `boxed` measure what a terminal shows: colour codes take no room (a cell may
-  be `style("green", "online")`), emoji and CJK two columns. `timeline` and `tree` count
-  characters, so text given to them must be plain. A coloured cell that has to be cut loses its
-  colour.
+- `table`, `kv`, `boxed`, `timeline` and `tree` measure what a terminal shows: colour codes
+  take no room (a cell may be `style("green", "online")`), emoji and CJK two columns. A coloured
+  cell that has to be cut loses its colour.
 - `tree_dir` does not follow symbolic links to directories; `browse` opens them when asked.
-- While a `Progress` or a `Tasks` group is on the screen, what this crate prints (status lines
-  and content) goes above it. What you print yourself, or a child process prints, lands in the
+- While a `Progress`, a `Tasks` group or a `Live` block is on the screen, what this crate
+  prints (status lines and content) goes above it. What you print yourself, or a child process prints, lands in the
   middle of it.
 - A timeline does not know time zones: the zone in `2026-03-14T09:30+01:00` is read and ignored.
+- `spark` and `meter` round to three decimals and stop at a million million.
+- A `Sink` captures what this crate prints. A child process started with `exec` or
+  `spin_command` still writes to the real terminal.
 - In agent mode a prompt reads standard input on a helper thread, which may take one line more
   than was asked for. Do not mix agent-mode prompts with your own reading of standard input.
 
@@ -312,4 +452,5 @@ cargo test --all-features
 ```
 
 `tests/conformance.rs` runs the shared cases, `tests/clap.rs` the clap integration (its agent help
-page must equal the shell implementation's), `tests/api.rs` what exists only in Rust.
+page must equal the shell implementation's), `tests/api.rs` what exists only in Rust: sinks and
+threads, styled runs, help pages from data.
