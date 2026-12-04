@@ -107,13 +107,16 @@ In rich mode only the symbol is coloured: blue, green, yellow, red, gray.
 | `timeline` | a time axis, then one line per track, each in its own colour | the same in ASCII | the events in order, cells separated by a tab |
 | `timeline -v` | one row per event, one column per track | the same in ASCII | the same as without `-v` |
 | `tree` | the paths as a tree, directories in blue, notes dimmed in one column | the same in ASCII | one line per node, a space of indent per level, the note after a tab |
+| `spark` | one character per value, as high as the value: `▁▄████` | the same in ASCII: `_-####` | the last value and the range: `30 (0..31)` |
+| `meter` | a bar, the part that is not filled dimmed: `████░░░░░░` | `####------` | the two numbers: `3.2/8` |
 
-`table`, `kv` and `box` measure text in the columns a terminal gives it: an escape sequence
+`table`, `kv`, `box`, `timeline` and `tree` measure text in the columns a terminal gives it: an escape sequence
 (`ESC [ ... letter`, a colour) takes none, nor does a mark that sits on the character before it
 (U+0300-036F, 200B-200F, 20D0-20FF, FE00-FE0F), and CJK and most emoji take two (U+1100-115F,
 2E80-303E, 3041-33FF, 3400-4DBF, 4E00-9FFF, A000-A4CF, AC00-D7A3, F900-FAFF, FE30-FE4F,
 FF00-FF60, FFE0-FFE6, 1F300-1F64F, 1F680-1F6FF, 1F900-1F9FF, 20000-3FFFD). So a cell may be
-coloured. `timeline` and `tree` count characters: their text must be plain.
+coloured: a label or a track name of a timeline, a name in a tree. A coloured cell that is cut
+loses its colour.
 
 #### Tables
 
@@ -136,18 +139,50 @@ spaces.
 
 An agent gets the rows tab-separated whatever the options.
 
+#### Sparklines and meters
+
+Both print one line that is made to sit in a cell of a `table` or a `kv`.
+
+A **number** here is digits with an optional sign in front and optional decimals (`12`, `-3`,
+`+0.5`, `.25`). It is rounded to three decimals, and is at most a million million either way.
+Printed for an agent it has as many decimals as it takes: `30`, `0.5`, `-1.25`.
+
+`spark VALUE...` draws one character per value, on eight levels `▁▂▃▄▅▆▇█` (five in ASCII:
+`_.-=#`).
+
+- The scale runs from the smallest value to the largest and always includes 0: `lo = min(0,
+  smallest)`, `hi = max(0, largest)`. A value is on level `round((value - lo) * (levels - 1) /
+  (hi - lo))`, halves rounded up, counted from 0. When all values are 0, every one is on the
+  lowest level.
+- A value that is not a number is a gap: a space.
+- `-w WIDTH` keeps the last `WIDTH` values; without it, or with 0, all of them.
+- An agent gets the last value that is a number, then the smallest and the largest in brackets
+  when they differ: `30 (0..31)`, `5`. Without any number, an empty line.
+
+`meter VALUE MAX` draws a level against a limit as a bar, 10 characters long or `-w WIDTH` (at
+most 1000).
+
+- `round(VALUE * WIDTH / MAX)` cells are filled, halves rounded up; a value below 0 counts as
+  0, one above `MAX` as `MAX`, and with a `MAX` of 0 or less nothing is filled. A value that is
+  not a number counts as 0.
+- The filled part is `█` (`#`) and has no colour of its own, so it takes the colour of the text
+  around it. The rest is `░` between dim and reset (`-`, and no codes, outside rich mode or
+  without colour).
+- An agent gets `VALUE/MAX`, both as numbers: `3.2/8`.
+
 #### Timelines
 
-A row is `WHEN|TRACK|LABEL|FROM`; the last two cells are optional, cells are trimmed, and a row
-whose first three cells are empty is skipped. An **event** sits at `WHEN` on the line of `TRACK`.
-`FROM` names another track that this event continues or merges: a **link** between the two.
+A row is `WHEN|TRACK|LABEL|FROM|UNTIL`; the last three cells are optional, cells are trimmed,
+and a row whose first three cells are empty is skipped. An **event** sits at `WHEN` on the line
+of `TRACK`. `FROM` names another track that this event continues or merges: a **link** between
+the two. With `UNTIL` the row is a **span**: something that lasts from `WHEN` to `UNTIL`.
 
 - **When.** A date is `YYYY-MM-DD`, optionally followed by `T` or a space and `HH:MM` or
   `HH:MM:SS`, optionally followed by a time zone (`Z`, `+01:00`, ` +0100`) that is read and
-  ignored. A number is whole, with an optional `-` and at most 15 digits. If every row has a
-  date, or every row has a number, events are sorted by it, oldest first, and events at the same
-  moment keep the order they were given in. Otherwise `WHEN` is text and all rows keep their
-  order.
+  ignored. A number is whole, with an optional `-` and at most 15 digits. If every moment that
+  is written is a date, or every one is a number, events are sorted by `WHEN`, oldest first, and
+  events at the same moment keep the order they were given in. Otherwise `WHEN` is text and all
+  rows keep their order. The moments are every `WHEN`, every `UNTIL` and `NOW`.
 - **Tracks** are numbered in the order they first appear in that sorted list, as a track or as a
   `FROM`. The colours are cyan, magenta, yellow, green, blue, and then again. A track's line
   runs from the first event that involves it to the last; being named in `FROM` counts.
@@ -161,6 +196,25 @@ across (the default)                           one row per event (-v)
                                                      ●  2026-11-20  iPhone 15  44.9 GB
 ```
 
+**Spans.** `UNTIL` is written like `WHEN`, and one that is earlier than `WHEN` counts as
+`WHEN`. `...` is a span that is **still open**: it runs to `NOW`, given with `-n NOW`, or
+without it to the last moment of all (and never ends before it starts). The axis runs from the
+first `WHEN` to the last moment of all, `NOW` included.
+
+A track that has a span has no line of its own: it shows its spans and the gaps between them.
+An event on such a track is drawn where it is. When `WHEN` is text there is nothing to measure
+a length with: a span is then drawn as an event, and `UNTIL` is only shown as text.
+
+```
+across, with -n 70                             one row per event (-v)
+            0                             70     ●      0 – 40   pass 1    first pass
+  pass 1    ╺━━━━━━━━━━━━━━━━━╸╺━━━╸  ╺━━━━▸     │ ●    12       markers   marker A
+  markers        ●───────●         │             │ ●    30       markers   marker B
+  tracking                         ╺━━╸          ●      44 – 52  pass 1    second pass
+                                                 ╰───●  52 – 58  tracking  lost
+                                                 ●   │  58 – …   pass 1    third pass
+```
+
 **Across.** Two spaces, the track names padded to the longest, two spaces, then the axis. The
 names take at most a third of the terminal width (never less than 8), and longer ones end in
 `…`; without any name there is no name column. The axis is what is left of the terminal width,
@@ -169,10 +223,15 @@ never less than 10 columns.
 - An event at position `p` is in column `round((p - min) * (columns - 1) / (max - min))`, halves
   rounded up; with one moment only, column 0. For text, `p` is the row number.
 - `●` is one event, `◉` several in one column (`*` and `#` in ASCII).
+- A span fills the columns from that of `WHEN` to that of its end: `╺` where it starts, `━`
+  between, `╸` where it ends, and `▸` at the end of one that is still open (`[`, `=`, `]`, `>`
+  in ASCII). A span of one column is `━`, or `▸` when it is open. Spans are drawn in the order
+  of their `WHEN`, a later one over an earlier one, and events over spans.
 - A link is a vertical line in the event's column from the `FROM` track to the event. On the
   `FROM` line it is a corner where that line starts or ends there and a tee where it goes on;
-  on a track in between it is `┼` where that track's line runs and `│` where it does not.
-  Events are never overwritten.
+  on a track in between it is `┼` where that track's line runs and `│` where it does not. A
+  track with spans has no line: a link that starts or passes in one of its gaps is `│` there.
+  Events and spans are never overwritten.
 - The first line labels the axis, dimmed. The label at column 0 says where the axis starts.
   Further labels follow the range: two years or more, a year (`2025`) every 1, 2, 5, 10, 20,
   50... years; sixty days or more, a month (`2025-03`) every 1, 2, 3 or 6 months; two days or
@@ -187,6 +246,10 @@ spaces, then `WHEN`, the track name and the label, each padded to its longest an
 apart. A column without any text is left out, and lines never end in spaces.
 
 - The event is `●` in its track's column; a track whose line passes the row is `│`.
+- A span is one row, at its `WHEN`, and the `WHEN` column says how long it lasts: `0 – 40`
+  (`0 - 40` in ASCII), `58 – …` for one still open (`58 - ...`). On a track with spans the line
+  runs from a span's row through the rows that follow it and are not later than its end, and
+  nowhere else.
 - A link is a horizontal line from the `FROM` column to the event, drawn the same way as across
   with the directions swapped.
 - `-r` puts the newest event on top.
@@ -194,8 +257,10 @@ apart. A column without any text is left out, and lines never end in spaces.
   less than four characters. Plain output is never cut.
 
 **Agent.** One line per event in sorted order, whatever the options: `WHEN`, the track name
-(left out when no track has a name) and the label, separated by tabs. A link adds a fourth cell
-`from: TRACK`. Empty cells at the end are left out.
+(left out when no track has a name) and the label, separated by tabs. A link adds a cell
+`from: TRACK`, and a span a cell `until: UNTIL` after it, as it was written (`until: ...` for
+one still open); before those cells the label is kept even when it is empty. Otherwise empty
+cells at the end are left out.
 
 #### Trees
 
@@ -342,12 +407,35 @@ when it ends. On a narrow terminal the text after the name is cut and ends in `�
 on redraws at most every 80 ms; a task that starts or ends is always drawn. Without a terminal
 every call draws. The terminal's width is asked for at most once a second.
 
+#### A block that is redrawn in place
+
+`live CALL` prints what `CALL` prints, any content at all (a table, some `kv` lines, a
+timeline), in the place of what the `live` before it printed. `live_done` ends the block; one
+block is on the screen at a time, and not together with tasks or a bar.
+
+The block is printed for the reader of standard error, in that reader's mode and with the
+terminal's width, and it goes to standard error whichever stream its parts would go to on
+their own. Blank lines at its end are dropped.
+
+- **rich**: the cursor goes up by the lines drawn before (`ESC [ N A`, when there are any),
+  then every line is written followed by `ESC [ K` and a newline, then `ESC [ J` clears what is
+  left of a longer block. A line wider than the terminal is cut and ends in `…`, so that it
+  cannot wrap. `live_done` prints nothing: the last state stays.
+- **plain**: the block is printed as it is when it is first drawn, then at most every 5
+  seconds (`-e SECONDS`; 0 is every time), and at `live_done` if the last state was held back.
+  A block equal to the one printed last is not printed again.
+- **agent**: at the same moments, only the lines that were not in the block printed last, and
+  no empty lines.
+
+After `live_done` the next `live` starts a new block.
+
 #### Status lines while something is redrawn
 
 A status line (`info`, `ok`, `warn`, `error`, `debug`, `hint`, `step`) printed in rich mode
-while a group of tasks or a progress bar is on the screen goes above it: the drawing is erased
-(tasks: cursor up by its lines, clear to the end of the screen; a bar: carriage return, clear to
-the end of the line), the line is printed, and the drawing is repeated as it was.
+while a group of tasks, a progress bar or a `live` block is on the screen goes above it: the
+drawing is erased (tasks and a block: cursor up by its lines, clear to the end of the screen; a
+bar: carriage return, clear to the end of the line), the line is printed, and the drawing is
+repeated as it was.
 
 `spin LABEL CMD` runs a command with its output hidden.
 
@@ -477,9 +565,9 @@ back shows what was chosen.
 
 ### Help pages
 
-How commands and options are declared belongs to each implementation (the shell one has its own
-`cli_cmd`; the Rust one builds on clap). What an agent gets for `help` is shared: the whole
-reference in one page.
+How commands and options are declared belongs to each implementation: the shell one has its own
+`cli_cmd`; the Rust one takes them as plain data (`Help`), or from clap. The pages are shared.
+An agent gets the whole reference in one page for `help`.
 
 ```
 todo 1.0.0 - A tiny todo list
@@ -493,8 +581,31 @@ options:
   -v, --verbose  Say more
 ```
 
-Help for one command is `todo add <text>  Add a task` followed by its options, indented by two
-spaces. An unknown command gives `error: unknown command 'lst'; commands: add list` and status 2.
+Help for one command is `todo add <text>  Add a task` followed by its options, then those that
+go with every command, then its examples as `e.g. EXAMPLE`, all indented by two spaces. An
+unknown command gives `error: unknown command 'lst'; commands: add list` and status 2.
+
+People get a page with headings, in bold in rich mode, and the left column of each list in cyan
+and padded to its longest entry:
+
+```
+todo 1.0.0 - A tiny todo list            todo add - Add a task
+
+USAGE                                    USAGE
+  todo <command> [options]                 todo add [options] <text>
+
+COMMANDS                                 OPTIONS
+  add   Add a task                         -p, --priority <n>  1 (high) to 3 (low) (default: 2)
+  list  Show the tasks                     -v, --verbose       Say more
+
+OPTIONS                                  EXAMPLES
+  -v, --verbose  Say more                  todo add "Buy milk" -p 1
+```
+
+For them an unknown command is `error "unknown command 'lst'. Did you mean 'list'?"`, then the
+line `Run 'todo help' to see every command.`, and status 2. The guess is the last command that
+starts with what was typed, or else the first one with the same first letter; without one the
+question is left out.
 
 ## Conformance
 
@@ -524,6 +635,14 @@ In input and expected lines, `\e` is escape, `\t` tab, `\r` carriage return, `\s
 that ends in `\c` has no newline after it.
 `<T>` stands for any duration. Cases run in the `conformance` directory, and the `tree -p` and
 `browse` cases read the files in `conformance/files`.
+
+In a `live` call the words after the options are themselves a call: `live kv depth "30 /s"`.
+The help cases declare a program with `app NAME ABOUT VERSION`, then `cmd NAME ABOUT`, `args
+TEXT`, `opt FLAGS ABOUT DEFAULT` and `example TEXT`, which belong to the command declared last
+(to the program, before any command); `help` prints the page and `help WORD` the page of one
+command. On the page people read, the shell implementation also lists the options it parses
+itself (`-h, --help` and so on); a driver for an implementation that leaves parsing to the
+program adds those rows.
 
 Every case runs with `COLUMNS=80`, `LANG=en_US.UTF-8`, no other variables from this file, and no
 terminal. Cases with `CLI_INTERACTIVE=1` feed key presses on standard input.

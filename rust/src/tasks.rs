@@ -95,6 +95,8 @@ struct Group {
     /// A task has started or ended.
     used: bool,
     ended: bool,
+    /// The sink the group was made in. It reports there, whichever thread it is used on.
+    home: Option<ctx::Shared>,
 }
 
 impl Group {
@@ -357,6 +359,7 @@ impl Group {
 impl Drop for Group {
     fn drop(&mut self) {
         // A group that never started anything was never shown: it leaves without a word.
+        let _home = ctx::enter_home(&self.home.clone());
         if self.used {
             self.finish();
         }
@@ -390,7 +393,8 @@ fn locked(group: &Mutex<Group>) -> MutexGuard<'_, Group> {
 /// assert!(backup.finish());
 /// ```
 ///
-/// Tasks can be handed to threads:
+/// Tasks can be handed to threads. A group made inside a [`Sink`](crate::Sink) reports to that
+/// sink from every thread:
 ///
 /// ```
 /// let backup = clikit::Tasks::new("Backup");
@@ -407,6 +411,7 @@ fn locked(group: &Mutex<Group>) -> MutexGuard<'_, Group> {
 #[derive(Clone)]
 pub struct Tasks {
     group: Arc<Mutex<Group>>,
+    home: Option<ctx::Shared>,
 }
 
 impl Tasks {
@@ -425,8 +430,10 @@ impl Tasks {
             failed: 0,
             used: false,
             ended: false,
+            home: ctx::current(),
         };
-        Tasks { group: Arc::new(Mutex::new(group)) }
+        let home = group.home.clone();
+        Tasks { group: Arc::new(Mutex::new(group)), home }
     }
 
     /// Add a task. `weight` is its share of the total: of `("Scan", 1)` and `("Copy", 8)`, the
@@ -445,7 +452,7 @@ impl Tasks {
             show: Show::default(),
             note: String::new(),
         });
-        Task { group: self.group.clone(), id: group.items.len() - 1 }
+        Task { group: self.group.clone(), id: group.items.len() - 1, home: self.home.clone() }
     }
 
     /// The group began `ago`: for joining work that is already running. The time shown for the
@@ -456,6 +463,7 @@ impl Tasks {
 
     /// End the group: the block gives way to one line for the whole. False when a task failed.
     pub fn finish(&self) -> bool {
+        let _home = ctx::enter_home(&self.home);
         locked(&self.group).finish()
     }
 }
@@ -465,31 +473,37 @@ impl Tasks {
 pub struct Task {
     group: Arc<Mutex<Group>>,
     id: usize,
+    home: Option<ctx::Shared>,
 }
 
 impl Task {
     /// The task is running, without a count: it shows a spinner and the time.
     pub fn start(&self) {
+        let _home = ctx::enter_home(&self.home);
         locked(&self.group).run(self.id, 0, 0);
     }
 
     /// The task is at `current` of `total`. At `total` it is done.
     pub fn set(&self, current: u64, total: u64) {
+        let _home = ctx::enter_home(&self.home);
         locked(&self.group).run(self.id, current, total);
     }
 
     /// The task is done.
     pub fn done(&self) {
+        let _home = ctx::enter_home(&self.home);
         locked(&self.group).end(self.id, State::Done, "", None);
     }
 
     /// The task is done and took `took`: for a task that ended before anybody was watching.
     pub fn done_in(&self, took: Duration) {
+        let _home = ctx::enter_home(&self.home);
         locked(&self.group).end(self.id, State::Done, "", Some(took));
     }
 
     /// The task failed; `why` is shown next to it. The total stays where it is.
     pub fn fail(&self, why: impl Display) {
+        let _home = ctx::enter_home(&self.home);
         locked(&self.group).end(self.id, State::Failed, &why.to_string(), None);
     }
 
@@ -505,6 +519,7 @@ impl Task {
 
     /// The task was not needed. It is drawn as `– name  skipped`, and for the total it is done.
     pub fn skip(&self) {
+        let _home = ctx::enter_home(&self.home);
         locked(&self.group).end(self.id, State::Skipped, "", None);
     }
 
@@ -512,6 +527,7 @@ impl Task {
     /// what it is doing right now, and they go when it ends. On a task that has ended they
     /// stay, after its time: what came of it (`✓ Transfer  5m 37s  1,204 files`).
     pub fn note(&self, text: impl Display) {
+        let _home = ctx::enter_home(&self.home);
         let mut group = locked(&self.group);
         group.items[self.id].note = text.to_string();
         match group.items[self.id].state {

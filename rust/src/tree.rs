@@ -16,7 +16,7 @@ use crate::ctx::{self, Mode, Theme, BLUE, BOLD, CYAN, DIM, GREEN, RESET};
 use crate::keys::{Key, Keys};
 use crate::msg::{msg, Level};
 use crate::prompt::{keys_available, read_answer, PromptError};
-use crate::text::{len, truncate};
+use crate::text::{len, truncate, width as columns};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -382,7 +382,7 @@ fn draw(mut forest: Forest, max: usize) {
     let ellipsis = t.g("…", "...");
     let (dim, blue, reset) = (t.c(DIM), t.c(BLUE), t.c(RESET));
     let names: Vec<String> = rows.iter().map(|row| forest.shown_name(row.id)).collect();
-    let width = |row: &Row, name: &str| len(&row.draw) + len(name) + if row.more { 1 + len(ellipsis) } else { 0 };
+    let width = |row: &Row, name: &str| len(&row.draw) + columns(name) + if row.more { 1 + len(ellipsis) } else { 0 };
     // The notes start in one column, after the longest name that has one.
     let notes_at = rows
         .iter()

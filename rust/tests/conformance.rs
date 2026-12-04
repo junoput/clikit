@@ -4,14 +4,18 @@
 use std::process::Command;
 
 use clikit::testing::Session;
-use clikit::{Mode, Progress, PromptError, Task, Tasks};
+use clikit::{Cmd, Help, Live, Mode, Opt, Progress, PromptError, Task, Tasks};
 
-/// What lasts from one call of a case to the next: the progress bar, and the group of tasks
-/// with its tasks by name.
+/// What lasts from one call of a case to the next: the progress bar, the group of tasks with
+/// its tasks by name, the block that is redrawn in place, and the program the help pages are
+/// about, with the command that was declared last.
 #[derive(Default)]
 struct Running {
     bar: Option<Progress>,
     group: Option<(Tasks, Vec<(String, Task)>)>,
+    live: Option<Live>,
+    page: Help,
+    command: Option<usize>,
 }
 
 impl Running {
@@ -210,6 +214,7 @@ fn call(words: &[String], running: &mut Running) -> i32 {
                     [flag, value, rest @ ..] if flag == "-s" => (separator, rows) = (value.as_str(), rest),
                     [flag, rest @ ..] if flag == "-v" => (timeline, rows) = (timeline.vertical(true), rest),
                     [flag, rest @ ..] if flag == "-r" => (timeline, rows) = (timeline.newest_first(true), rest),
+                    [flag, value, rest @ ..] if flag == "-n" => (timeline, rows) = (timeline.now(value), rest),
                     _ => break,
                 }
             }
@@ -332,6 +337,81 @@ fn call(words: &[String], running: &mut Running) -> i32 {
             }
         }
         "spin" => return status_of(clikit::spin_command(&args[0], &mut command(&args[1..]))),
+        "spark" => {
+            let (width, values) = match args {
+                [flag, width, values @ ..] if flag == "-w" => (width.parse().unwrap_or(0), values),
+                values => (0, values),
+            };
+            let values: Vec<f64> = values.iter().map(|value| number(value)).collect();
+            println_out(&clikit::spark(&values, width));
+        }
+        "meter" => {
+            let (width, values) = match args {
+                [flag, width, values @ ..] if flag == "-w" => (width.parse().unwrap_or(10), values),
+                values => (10, values),
+            };
+            let value = |i: usize| values.get(i).map_or(f64::NAN, |value| number(value));
+            println_out(&clikit::meter(value(0), value(1), width));
+        }
+        "live" => {
+            let (every, block) = match args {
+                [flag, seconds, block @ ..] if flag == "-e" => (Some(seconds), block),
+                block => (None, block),
+            };
+            let mut live = running.live.take().unwrap_or_default();
+            if let Some(seconds) = every {
+                live = live.every(std::time::Duration::from_secs(seconds.parse().unwrap_or(5)));
+            }
+            live.draw(|| {
+                call(block, running);
+            });
+            running.live = Some(live);
+        }
+        "live_done" => running.live = None,
+        "app" => {
+            let text = |i: usize| args.get(i).cloned().unwrap_or_default();
+            running.page = Help::new(text(0)).about(text(1)).version(text(2));
+            running.command = None;
+        }
+        "cmd" => {
+            running.page.commands.push(Cmd::new(&args[0], args.get(1).cloned().unwrap_or_default()));
+            running.command = Some(running.page.commands.len() - 1);
+        }
+        "args" | "example" | "opt" => {
+            let page = &mut running.page;
+            let mut option = Opt::new(&args[0], args.get(1).cloned().unwrap_or_default());
+            if let Some(default) = args.get(2) {
+                option = option.default_value(default);
+            }
+            match (name, running.command.map(|i| &mut page.commands[i])) {
+                ("args", Some(command)) => command.args = args[0].clone(),
+                ("args", None) => page.args = args[0].clone(),
+                ("example", Some(command)) => command.examples.push(args[0].clone()),
+                ("opt", Some(command)) => command.options.push(option),
+                ("opt", None) => page.options.push(option),
+                _ => {}
+            }
+        }
+        "help" => {
+            if let Some(command) = args.first() {
+                return running.page.print_for(&[command]);
+            }
+            // The shell implementation parses the command line too, and lists the options it
+            // takes itself on the page that people read.
+            let mut page = running.page.clone();
+            if !clikit::is_agent() {
+                let own = [
+                    ("-h, --help", format!("Show help (also: {} help <command>)", page.name)),
+                    ("-V, --version", "Show the version".to_string()),
+                    ("-i, --interactive", "Start the interactive prompt".to_string()),
+                    ("--agent, --plain", "Terse output for LLM agents / no colours".to_string()),
+                ];
+                let versioned = !page.version.is_empty();
+                let own = own.into_iter().filter(|(flags, _)| versioned || *flags != "-V, --version");
+                page.options.extend(own.map(|(flags, about)| Opt::new(flags, about).local()));
+            }
+            page.print();
+        }
         "select" => {
             let (found, rest) = values("-d", args);
             let result = clikit::select(&rest[0], &rest[1..], found.first().copied());
@@ -375,6 +455,18 @@ fn call(words: &[String], running: &mut Running) -> i32 {
         other => panic!("the conformance driver does not know the function '{other}'"),
     }
     0
+}
+
+/// A value as the shell reads it: digits with an optional sign and decimals; anything else
+/// is not a number.
+fn number(text: &str) -> f64 {
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let (whole, decimals) = digits.split_once('.').unwrap_or((digits, ""));
+    let plain = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if digits.is_empty() || digits == "." || !plain(whole) || !plain(decimals) {
+        return f64::NAN;
+    }
+    text.parse().unwrap_or(f64::NAN)
 }
 
 /// Content printed by the driver itself goes through the crate, so that it is captured.

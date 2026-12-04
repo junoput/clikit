@@ -29,7 +29,7 @@ fn visible(text: &str) -> impl Iterator<Item = char> + '_ {
     })
 }
 
-fn columns(c: char) -> usize {
+pub(crate) fn columns(c: char) -> usize {
     let c = c as u32;
     match c {
         0..=0x1F | 0x7F => 0,

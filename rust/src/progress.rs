@@ -38,6 +38,8 @@ pub struct Progress {
     quarter: Option<u64>,
     updates: usize,
     done: bool,
+    /// The sink the bar was made in. It reports there, whichever thread it is used on.
+    home: Option<ctx::Shared>,
 }
 
 impl Progress {
@@ -51,11 +53,13 @@ impl Progress {
             quarter: None,
             updates: 0,
             done: false,
+            home: ctx::current(),
         }
     }
 
     /// Move the bar to `current`.
     pub fn set(&mut self, current: u64) {
+        let _home = ctx::enter_home(&self.home);
         let t = ctx::theme();
         let (total, current) = (self.total, current.min(self.total));
         let start = *self.start.get_or_insert_with(Instant::now);
@@ -111,6 +115,7 @@ impl Progress {
 
     /// End the bar early. A full bar ends itself.
     pub fn done(&mut self) {
+        let _home = ctx::enter_home(&self.home);
         let Some(start) = self.start.take() else { return };
         self.quarter = None;
         self.updates = 0;

@@ -38,6 +38,7 @@ _CLI_CMDS='' _CLI_OPTS='' _CLI_SYN='' _CLI_EX='' _CLI_CUR=@app
 _CLI_STEP_I=0 _CLI_STEP_N=0 _CLI_P_T0=''
 _CLI_KEY_INT='' _CLI_GOT_INT='' _CLI_INT_TEXT='' _CLI_SPLIT='' _CLI_MODE_OUT=plain _CLI_MODE_ERR=plain
 _CLI_W='' _CLI_W_AT='' _CLI_LIVE_CLEAR='' _CLI_LIVE_TEXT='' _CLI_K_AT=0
+_CLI_L_ON='' _CLI_L_LAST='' _CLI_L_SHOWN='' _CLI_L_AT='' _CLI_L_DRAWN=0
 _CLI_K_T0='' _CLI_K_TITLE='' _CLI_K_N=0 _CLI_K_DRAWN=0 _CLI_K_FRAME=0 _CLI_K_Q=0 _CLI_K_DONE=0 _CLI_K_FAILED=0
 _CLI_HIST='' _CLI_HIST_N=0 _CLI_EDIT_LIST='' _CLI_STTY='' _CLI_TRAP='' _CLI_UNREAD=''
 _CLI_F_N=0 _CLI_F_TOP=0 _CLI_F_FS=0 _CLI_F_DOT=0 _CLI_F_DIRS=0 _CLI_V_N=0
@@ -93,6 +94,7 @@ _cli_err() {  # FUNCTION [ARGS...]
   local _CLI_G_OK _CLI_G_ERR _CLI_G_WARN _CLI_G_INFO _CLI_G_DOT _CLI_G_STEP _CLI_G_BULLET _CLI_G_PTR _CLI_G_ON _CLI_G_OFF
   local _CLI_G_FULL _CLI_G_EMPTY _CLI_G_H _CLI_G_V _CLI_G_TL _CLI_G_TR _CLI_G_BL _CLI_G_BR _CLI_G_SPIN _CLI_G_SEP _CLI_G_KEYS
   local _CLI_G_ELL _CLI_G_TT _CLI_G_TB _CLI_G_TLEFT _CLI_G_TRIGHT _CLI_G_TX _CLI_G_NODE _CLI_G_MANY _CLI_G_STOP _CLI_G_SKIP
+  local _CLI_G_SPAN _CLI_G_SPAN_L _CLI_G_SPAN_R _CLI_G_OPEN _CLI_G_SPARK
   local _CLI_MODE=$_CLI_MODE_ERR
   _cli_vars
   "$@"
@@ -103,7 +105,8 @@ _cli_split() {  # the two streams differ: put every function that writes to stan
   if [ -n "$_CLI_SPLIT" ]; then return 0; fi
   _CLI_SPLIT=1
   for f in _cli_msg cli_hint cli_step _cli_exec_show _cli_ps cli_countdown cli_progress cli_progress_done cli_spin \
-           _cli_tasks_draw _cli_task_end cli_tasks_done cli_confirm cli_input cli_password cli_pause \
+           _cli_tasks_draw _cli_task_end cli_tasks_done cli_live _cli_live_print cli_live_done \
+           cli_confirm cli_input cli_password cli_pause \
            _cli_pick _cli_pick_line _cli_edit cli_browse; do
     if [ -n "${ZSH_VERSION:-}" ]; then eval "functions[_cli_e_$f]=\${functions[$f]}"
     else eval "$(declare -f "$f" | sed "1s/^$f /_cli_e_$f /")"; fi
@@ -128,12 +131,14 @@ _cli_vars() {  # the colours and symbols that go with $_CLI_MODE
     _CLI_G_H='─' _CLI_G_V='│' _CLI_G_TL='╭' _CLI_G_TR='╮' _CLI_G_BL='╰' _CLI_G_BR='╯'
     _CLI_G_SPIN='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏' _CLI_G_SEP='›' _CLI_G_KEYS='↑/↓' _CLI_G_ELL='…'
     _CLI_G_TT='┬' _CLI_G_TB='┴' _CLI_G_TLEFT='├' _CLI_G_TRIGHT='┤' _CLI_G_TX='┼' _CLI_G_NODE='●' _CLI_G_MANY='◉' _CLI_G_STOP='■' _CLI_G_SKIP='–'
+    _CLI_G_SPAN='━' _CLI_G_SPAN_L='╺' _CLI_G_SPAN_R='╸' _CLI_G_OPEN='▸' _CLI_G_SPARK='▁▂▃▄▅▆▇█'
   else
     _CLI_G_OK='+' _CLI_G_ERR='x' _CLI_G_WARN='!' _CLI_G_INFO='i' _CLI_G_DOT='.' _CLI_G_STEP='>'
     _CLI_G_BULLET='-' _CLI_G_PTR='>' _CLI_G_ON='[x]' _CLI_G_OFF='[ ]' _CLI_G_FULL='#' _CLI_G_EMPTY='-'
     _CLI_G_H='-' _CLI_G_V='|' _CLI_G_TL='+' _CLI_G_TR='+' _CLI_G_BL='+' _CLI_G_BR='+'
     _CLI_G_SPIN='|/-\' _CLI_G_SEP=':' _CLI_G_KEYS='up/down' _CLI_G_ELL='~'
     _CLI_G_TT='+' _CLI_G_TB='+' _CLI_G_TLEFT='+' _CLI_G_TRIGHT='+' _CLI_G_TX='+' _CLI_G_NODE='*' _CLI_G_MANY='#' _CLI_G_STOP='=' _CLI_G_SKIP='-'
+    _CLI_G_SPAN='=' _CLI_G_SPAN_L='[' _CLI_G_SPAN_R=']' _CLI_G_OPEN='>' _CLI_G_SPARK='_.-=#'
   fi
 }
 
@@ -482,6 +487,92 @@ cli_kv() {  # cli_kv KEY VALUE [KEY VALUE]...   aligned "key: value" lines
   done
 }
 
+_cli_milli() {  # TEXT → $_CLI_R   a number in thousandths, rounded; fails when TEXT is not a number
+  local t=$1 sign='' int='' frac=''
+  case $t in -*) sign=-; t=${t#-};; +*) t=${t#+};; esac
+  case $t in ''|.|*[!0-9.]*|*.*.*) return 1;; esac
+  int=${t%%.*}; int=${int#"${int%%[!0]*}"}
+  case $t in *.*) frac=${t#*.};; esac
+  frac="${frac}0000"
+  if [ "${#int}" -gt 12 ]; then _CLI_R=1000000000000000  # a million million is as far as it goes
+  else
+    _CLI_R=$((${int:-0} * 1000 + 10#${frac:0:3}))
+    if [ "${frac:3:1}" -ge 5 ]; then _CLI_R=$((_CLI_R + 1)); fi
+    if [ "$_CLI_R" -gt 1000000000000000 ]; then _CLI_R=1000000000000000; fi
+  fi
+  if [ -n "$sign" ]; then _CLI_R=$((0 - _CLI_R)); fi
+}
+
+_cli_num() {  # THOUSANDTHS → $_CLI_R   as text, with as many decimals as it takes: 30, 0.5, -1.25
+  local n=$1 sign='' d=''
+  if [ "$n" -lt 0 ]; then sign=-; n=$((0 - n)); fi
+  printf -v d '%03d' $((n % 1000))
+  d=${d%0}; d=${d%0}; d=${d%0}
+  _CLI_R="$sign$((n / 1000))${d:+.$d}"
+}
+
+cli_spark() {  # cli_spark [-w WIDTH] VALUE...   a sparkline: one character per value, as high as the value is
+  # -w WIDTH   at most that many values, the last ones        a VALUE that is not a number is a gap
+  # The scale runs from the smallest value to the largest and always includes 0. An agent gets
+  # the numbers instead: the last value and the range, "30 (0..31)".
+  local width=0 v='' out='' lo=0 hi=0 last='' min='' max='' n=0 i=0 top=0
+  if [ "${1:-}" = -w ]; then width=$2; shift 2; fi
+  case $width in ''|*[!0-9]*) width=0;; esac
+  if [ "$width" -gt 0 ] && [ $# -gt "$width" ]; then shift $(($# - width)); fi
+  for v in "$@"; do
+    n=$((n + 1))
+    if _cli_milli "$v"; then
+      eval "_cli_sv$n=$_CLI_R"; last=$_CLI_R
+      if [ -z "$min" ] || [ "$_CLI_R" -lt "$min" ]; then min=$_CLI_R; fi
+      if [ -z "$max" ] || [ "$_CLI_R" -gt "$max" ]; then max=$_CLI_R; fi
+    else
+      eval "_cli_sv$n=''"
+    fi
+  done
+  if [ "$_CLI_MODE" = agent ]; then
+    if [ -n "$last" ]; then
+      _cli_num "$last"; out=$_CLI_R
+      if [ "$min" -ne "$max" ]; then _cli_num "$min"; out="$out ($_CLI_R.."; _cli_num "$max"; out="$out$_CLI_R)"; fi
+    fi
+  else
+    top=$((${#_CLI_G_SPARK} - 1)); lo=${min:-0}; hi=${max:-0}
+    if [ "$lo" -gt 0 ]; then lo=0; fi
+    if [ "$hi" -lt 0 ]; then hi=0; fi
+    while [ "$i" -lt "$n" ]; do
+      i=$((i + 1)); eval "v=\$_cli_sv$i"
+      if [ -z "$v" ]; then out="$out "
+      elif [ "$hi" -gt "$lo" ]; then out="$out${_CLI_G_SPARK:$((((v - lo) * top * 2 + hi - lo) / (2 * (hi - lo)))):1}"  # the nearest level
+      else out="$out${_CLI_G_SPARK:0:1}"; fi
+    done
+  fi
+  i=0; while [ "$i" -lt "$n" ]; do i=$((i + 1)); unset "_cli_sv$i"; done
+  printf '%s\n' "$out"
+}
+
+cli_meter() {  # cli_meter [-w WIDTH] VALUE MAX   a level against a limit, as a bar WIDTH characters long (default 10)
+  # The bar has the colour of the text around it; the part that is not filled is dimmed. An
+  # agent gets the two numbers instead: "3.2/8".
+  local width=10 v=0 m=0 fill=0 out=''
+  if [ "${1:-}" = -w ]; then width=$2; shift 2; fi
+  case $width in ''|*[!0-9]*) width=10;; esac
+  if [ "$width" -gt 1000 ]; then width=1000; fi
+  if _cli_milli "${1:-}"; then v=$_CLI_R; fi
+  if _cli_milli "${2:-}"; then m=$_CLI_R; fi
+  if [ "$_CLI_MODE" = agent ]; then
+    _cli_num "$v"; out=$_CLI_R; _cli_num "$m"
+    printf '%s/%s\n' "$out" "$_CLI_R"
+    return 0
+  fi
+  if [ "$m" -gt 0 ]; then
+    if [ "$v" -lt 0 ]; then v=0; fi
+    if [ "$v" -gt "$m" ]; then v=$m; fi
+    fill=$(((v * width * 2 + m) / (2 * m)))  # the nearest number of cells
+  fi
+  _cli_rep "$_CLI_G_FULL" "$fill"; out=$_CLI_R
+  if [ "$fill" -lt "$width" ]; then _cli_rep "$_CLI_G_EMPTY" $((width - fill)); out="$out$CLI_DIM$_CLI_R$CLI_RESET"; fi
+  printf '%s\n' "$out"
+}
+
 _cli_fit() {  # TEXT WIDTH ALIGN(l|r|c)   cut to WIDTH if longer, then pad
   local text=$1 w=$2 gap=0 lead=''
   _cli_len "$text"
@@ -716,8 +807,10 @@ _cli_tl_put() {  # LANE COLUMN CODE   set one cell of a track's line
 }
 
 _cli_tl_tick() {  # COLUMN TEXT   a label on the axis, unless it would run into the one before or off the end
-  if [ "$1" -lt "$next" ] || [ $(($1 + ${#2})) -gt "$P" ]; then return 0; fi
-  _cli_pad "$axis" "$1"; axis="$_CLI_R$2"; next=$(($1 + ${#2} + 2))
+  local w=0
+  _cli_len "$2"; w=$_CLI_R
+  if [ "$1" -lt "$next" ] || [ $(($1 + w)) -gt "$P" ]; then return 0; fi
+  _cli_pad "$axis" "$1"; axis="$_CLI_R$2"; next=$(($1 + w + 2))
 }
 
 _cli_tl_step() {  # UNIT_SECONDS LABEL_WIDTH STEP...   → $_CLI_R: the first STEP whose labels have room, else the last
@@ -728,18 +821,22 @@ _cli_tl_step() {  # UNIT_SECONDS LABEL_WIDTH STEP...   → $_CLI_R: the first ST
   done
 }
 
-cli_timeline() {  # cli_timeline [-v] [-r] [-s SEP] ROW...   (or rows on stdin) ROW is "WHEN|TRACK|LABEL|FROM"
+cli_timeline() {  # cli_timeline [-v] [-r] [-n NOW] [-s SEP] ROW...   (or rows on stdin) ROW is "WHEN|TRACK|LABEL|FROM|UNTIL"
   # one line per TRACK along a time axis        -v   one row per event, one column per track
   # WHEN   2026-03-14, 2026-03-14 09:30, a whole number, or any text (then rows keep their order)
   # FROM   optional: the track this event continues, or merges        -r   with -v: newest first
+  # UNTIL  optional: the row is a span, something that lasts from WHEN to UNTIL; a track with spans
+  #        shows the gaps between them. "..." is a span still open: it runs to NOW (-n), or to the end
   local sep='|' vert=0 rev=0 row='' when='' track='' label='' kind=date line='' cells='' g='' c='' tail='' axis=''
   local n=0 L=0 i=0 l=0 a=0 b=0 r=0 lo=0 hi=0 nd=0 ni=0 ww=0 nw=0 p=0 min=0 max=0 W=0 P=0 col=0 next=0
   local left=0 right=0 up=0 down=0 midnight=1 avail=0 t=0 d=0 y=0 m=0 rows=0
+  local now='' nowp='' u='' e=0 nm=0 sp=0 gap=0 on=0 j=0 flags='' ell='...'
   while :; do
     case ${1:-} in
       -s) sep=$2; shift 2;;
       -v) vert=1; shift;;
       -r) rev=1; shift;;
+      -n) now=$2; shift 2;;
       *) break;;
     esac
   done
@@ -758,20 +855,33 @@ cli_timeline() {  # cli_timeline [-v] [-r] [-s SEP] ROW...   (or rows on stdin) 
     _cli_field "$sep"; track=$_CLI_R
     _cli_field "$sep"; label=$_CLI_R
     _cli_field "$sep"; g=$_CLI_R
+    _cli_field "$sep"; u=$_CLI_R
     if [ -z "$when$track$label" ]; then continue; fi
-    n=$((n + 1))
-    _cli_when "$when"; p=$_CLI_R
+    n=$((n + 1)); nm=$((nm + 1))  # nm: every moment that was written: a WHEN, the UNTIL of a span, NOW
+    _cli_when "$when"; p=$_CLI_R; e=$p
     case $_CLI_KIND in date) nd=$((nd + 1));; number) ni=$((ni + 1));; esac
     if [ $((p % 86400)) -ne 0 ]; then midnight=0; fi
-    eval "_cli_tw$n=\$when _cli_tx$n=\$label _cli_tl$n=\$track _cli_tf$n=\$g _cli_tp$n=$p _cli_to$n=$n"
-    if [ "${#when}" -gt "$ww" ]; then ww=${#when}; fi
-    if [ "${#track}" -gt "$nw" ]; then nw=${#track}; fi
+    if [ -n "$u" ] && [ "$u" != ... ]; then
+      nm=$((nm + 1)); _cli_when "$u"; e=$_CLI_R
+      case $_CLI_KIND in date) nd=$((nd + 1));; number) ni=$((ni + 1));; esac
+      if [ $((e % 86400)) -ne 0 ]; then midnight=0; fi
+      if [ "$e" -lt "$p" ]; then e=$p; fi
+    fi
+    eval "_cli_tw$n=\$when _cli_tx$n=\$label _cli_tl$n=\$track _cli_tf$n=\$g _cli_tp$n=$p _cli_to$n=$n _cli_tu$n=\$u _cli_te$n=$e"
+    _cli_len "$track"; if [ "$_CLI_R" -gt "$nw" ]; then nw=$_CLI_R; fi
   done
   if [ "$n" -eq 0 ]; then return 0; fi
-  if [ "$nd" -eq "$n" ]; then kind=date; elif [ "$ni" -eq "$n" ]; then kind=number; else kind=order; fi
+  _cli_trim "$now"; now=$_CLI_R
+  if [ -n "$now" ]; then
+    nm=$((nm + 1)); _cli_when "$now"; nowp=$_CLI_R
+    case $_CLI_KIND in date) nd=$((nd + 1));; number) ni=$((ni + 1));; esac
+    if [ $((nowp % 86400)) -ne 0 ]; then midnight=0; fi
+  fi
+  if [ "$nd" -eq "$nm" ]; then kind=date; elif [ "$ni" -eq "$nm" ]; then kind=number; else kind=order; fi
 
-  if [ "$kind" = order ]; then  # no dates to go by: the order they were given in
-    i=1; while [ "$i" -le "$n" ]; do eval "_cli_tp$i=$i"; i=$((i + 1)); done
+  if [ "$kind" = order ]; then  # no dates to go by: the order they were given in; a span has no length
+    nowp=''
+    i=1; while [ "$i" -le "$n" ]; do eval "_cli_tp$i=$i _cli_te$i=$i"; i=$((i + 1)); done
   else  # oldest first; events at the same moment keep their order
     line=$(
       i=1
@@ -783,12 +893,29 @@ cli_timeline() {  # cli_timeline [-v] [-r] [-s SEP] ROW...   (or rows on stdin) 
 $line
 EOF
   fi
+  # The axis ends at the last moment of all. A span that is still open runs to NOW, or else to
+  # that end. _cli_ts: the row is a span that has a length.
+  max=${nowp:-0}; if [ -z "$nowp" ]; then eval "max=\$_cli_te1"; fi
+  i=1; while [ "$i" -le "$n" ]; do eval "e=\$_cli_te$i"; if [ "$e" -gt "$max" ]; then max=$e; fi; i=$((i + 1)); done
+  i=1
+  while [ "$i" -le "$n" ]; do
+    eval "u=\$_cli_tu$i p=\$_cli_tp$i"
+    sp=0; if [ -n "$u" ] && [ "$kind" != order ]; then sp=1; fi
+    eval "_cli_ts$i=$sp"
+    if [ "$u" = ... ]; then
+      e=${nowp:-$max}; if [ "$e" -lt "$p" ]; then e=$p; fi
+      eval "_cli_te$i=$e"
+    fi
+    i=$((i + 1))
+  done
   _CLI_TL_N=0; r=1
   while [ "$r" -le "$n" ]; do  # tracks are numbered in the order they first appear in time
     eval "i=\$_cli_to$r"; eval "track=\$_cli_tl$i g=\$_cli_tf$i"
     _cli_tl_lane "$track"; a=$_CLI_R; b=0
     if [ -n "$g" ] && [ "$g" != "$track" ]; then _cli_tl_lane "$g"; b=$_CLI_R; fi
-    eval "_cli_tl$i=$a _cli_tf$i=$b"
+    eval "_cli_tl$i=$a _cli_tf$i=$b sp=\$_cli_ts$i"
+    # A track with spans shows them, and the gaps between them: it has no line of its own.
+    if [ "$sp" -eq 1 ]; then eval "_cli_tgap$a=1"; fi
     r=$((r + 1))
   done
   L=$_CLI_TL_N
@@ -796,10 +923,13 @@ EOF
   if [ "$_CLI_MODE" = agent ]; then  # the events in order, tab-separated, nothing drawn
     r=1
     while [ "$r" -le "$n" ]; do
-      eval "i=\$_cli_to$r"; eval "a=\$_cli_tl$i b=\$_cli_tf$i when=\$_cli_tw$i label=\$_cli_tx$i"
+      eval "i=\$_cli_to$r"; eval "a=\$_cli_tl$i b=\$_cli_tf$i when=\$_cli_tw$i label=\$_cli_tx$i u=\$_cli_tu$i"
       line=$when
       if [ "$nw" -gt 0 ]; then eval "track=\$_cli_tn$a"; line="$line$_CLI_TAB$track"; fi
-      if [ "$b" -gt 0 ]; then eval "track=\$_cli_tn$b"; line="$line$_CLI_TAB$label${_CLI_TAB}from: $track"
+      if [ "$b" -gt 0 ] || [ -n "$u" ]; then
+        line="$line$_CLI_TAB$label"
+        if [ "$b" -gt 0 ]; then eval "track=\$_cli_tn$b"; line="$line${_CLI_TAB}from: $track"; fi
+        if [ -n "$u" ]; then line="$line${_CLI_TAB}until: $u"; fi
       elif [ -n "$label" ]; then line="$line$_CLI_TAB$label"; fi
       printf '%s\n' "$line"
       r=$((r + 1))
@@ -823,11 +953,43 @@ EOF
         eval "a=\$_cli_to$i b=\$_cli_to$r"; eval "_cli_to$i=$b _cli_to$r=$a"; i=$((i + 1)); r=$((r - 1))
       done
     fi
+    if [ "$_CLI_G_ELL" = '…' ]; then ell=$_CLI_G_ELL; fi
     r=1
     while [ "$r" -le "$n" ]; do  # each track's line runs from the first row that involves it to the last
-      eval "i=\$_cli_to$r"; eval "a=\$_cli_tl$i b=\$_cli_tf$i"
+      eval "i=\$_cli_to$r"; eval "a=\$_cli_tl$i b=\$_cli_tf$i sp=\$_cli_ts$i when=\$_cli_tw$i u=\$_cli_tu$i"
       eval "_cli_tlo$a=\${_cli_tlo$a:-$r} _cli_thi$a=$r"
       if [ "$b" -gt 0 ]; then eval "_cli_tlo$b=\${_cli_tlo$b:-$r} _cli_thi$b=$r"; fi
+      if [ "$sp" -eq 1 ]; then
+        # On a track with spans the line runs through the rows that fall inside a span: from this
+        # one on, in time, those that are not after the span's end. _cli_tD: the line goes on below
+        # that row, _cli_tU: it comes from above.
+        eval "e=\$_cli_te$i"; lo=$r; hi=$r
+        if [ "$rev" -eq 1 ]; then
+          while [ "$lo" -gt 1 ]; do
+            eval "j=\$_cli_to$((lo - 1))"; eval "p=\$_cli_tp$j"
+            if [ "$p" -gt "$e" ]; then break; fi
+            lo=$((lo - 1))
+          done
+        else
+          while [ "$hi" -lt "$n" ]; do
+            eval "j=\$_cli_to$((hi + 1))"; eval "p=\$_cli_tp$j"
+            if [ "$p" -gt "$e" ]; then break; fi
+            hi=$((hi + 1))
+          done
+        fi
+        j=$lo
+        while [ "$j" -lt "$hi" ]; do
+          eval "_cli_tD${a}_$j=1 _cli_tU${a}_$((j + 1))=1"; flags="$flags _cli_tD${a}_$j _cli_tU${a}_$((j + 1))"
+          j=$((j + 1))
+        done
+      fi
+      # A span says when it started and when it ended.
+      if [ -n "$u" ]; then
+        if [ "$u" = ... ]; then u=$ell; fi
+        when="$when $_CLI_G_SKIP $u"
+      fi
+      eval "_cli_tW$i=\$when"
+      _cli_len "$when"; if [ "$_CLI_R" -gt "$ww" ]; then ww=$_CLI_R; fi
       r=$((r + 1))
     done
     avail=0
@@ -839,25 +1001,32 @@ EOF
     fi
     r=1
     while [ "$r" -le "$n" ]; do
-      eval "i=\$_cli_to$r"; eval "a=\$_cli_tl$i b=\$_cli_tf$i when=\$_cli_tw$i label=\$_cli_tx$i"
+      eval "i=\$_cli_to$r"; eval "a=\$_cli_tl$i b=\$_cli_tf$i when=\$_cli_tW$i label=\$_cli_tx$i"
       left=$a; right=$a
       if [ "$b" -gt 0 ]; then if [ "$b" -lt "$a" ]; then left=$b; else right=$b; fi; fi
       line=''; l=1
       while [ "$l" -le "$L" ]; do
-        eval "lo=\$_cli_tlo$l hi=\$_cli_thi$l c=\$_cli_tc$l"
-        if [ "$l" -eq "$a" ]; then g=$_CLI_G_NODE
-        elif [ "$l" -eq "$b" ]; then
-          up=0; down=0
+        eval "lo=\$_cli_tlo$l hi=\$_cli_thi$l c=\$_cli_tc$l gap=\${_cli_tgap$l:-0}"
+        # up: the track's line comes into this row from above. down: it goes on below. on: it is here.
+        up=0; down=0; on=0
+        if [ "$gap" -eq 1 ]; then
+          eval "up=\${_cli_tU${l}_$r:-0} down=\${_cli_tD${l}_$r:-0}"
+          if [ "$up$down" != 00 ]; then on=1; fi
+        else
           if [ "$lo" -lt "$r" ]; then up=1; fi
           if [ "$hi" -gt "$r" ]; then down=1; fi
+          if [ "$lo" -le "$r" ] && [ "$hi" -ge "$r" ]; then on=1; fi
+        fi
+        if [ "$l" -eq "$a" ]; then g=$_CLI_G_NODE
+        elif [ "$l" -eq "$b" ]; then
           if [ "$b" -gt "$a" ]; then
             case $up$down in 11) g=$_CLI_G_TRIGHT;; 10) g=$_CLI_G_BR;; 01) g=$_CLI_G_TR;; *) g=$_CLI_G_H;; esac
           else
             case $up$down in 11) g=$_CLI_G_TLEFT;; 10) g=$_CLI_G_BL;; 01) g=$_CLI_G_TL;; *) g=$_CLI_G_H;; esac
           fi
         elif [ "$l" -gt "$left" ] && [ "$l" -lt "$right" ]; then
-          if [ "$lo" -le "$r" ] && [ "$hi" -ge "$r" ]; then g=$_CLI_G_TX; else g=$_CLI_G_H; fi
-        elif [ "$lo" -le "$r" ] && [ "$hi" -ge "$r" ]; then g=$_CLI_G_V
+          if [ "$on" -eq 1 ]; then g=$_CLI_G_TX; else g=$_CLI_G_H; fi
+        elif [ "$on" -eq 1 ]; then g=$_CLI_G_V
         else g=' '; fi
         if [ "$g" = ' ' ]; then line="$line "; else line="$line$c$g$CLI_RESET"; fi
         if [ "$l" -lt "$L" ]; then
@@ -867,7 +1036,10 @@ EOF
         fi
         l=$((l + 1))
       done
-      if [ "$avail" -gt 0 ] && [ "${#label}" -gt "$avail" ]; then label="${label:0:$((avail - 1))}$_CLI_G_ELL"; fi
+      if [ "$avail" -gt 0 ]; then
+        _cli_len "$label"
+        if [ "$_CLI_R" -gt "$avail" ]; then _cli_cut "$label" $((avail - 1)); label="$_CLI_R$_CLI_G_ELL"; fi
+      fi
       tail=$label
       if [ "$nw" -gt 0 ]; then
         eval "track=\$_cli_tn$a c=\$_cli_tc$a"
@@ -882,6 +1054,7 @@ EOF
       printf '  %s\n' "$line"
       r=$((r + 1))
     done
+    if [ -n "$flags" ]; then eval "unset $flags"; fi
     _cli_tl_free "$n" "$L"
     return 0
   fi
@@ -890,14 +1063,13 @@ EOF
   _cli_width; W=$_CLI_R
   nw=0; l=1
   while [ "$l" -le "$L" ]; do
-    eval "track=\$_cli_tn$l"; if [ "${#track}" -gt "$nw" ]; then nw=${#track}; fi; l=$((l + 1))
+    eval "track=\$_cli_tn$l"; _cli_len "$track"; if [ "$_CLI_R" -gt "$nw" ]; then nw=$_CLI_R; fi; l=$((l + 1))
   done
   i=$((W / 3)); if [ "$i" -lt 8 ]; then i=8; fi
   if [ "$nw" -gt "$i" ]; then nw=$i; fi
   P=$((W - 2)); if [ "$nw" -gt 0 ]; then P=$((P - nw - 2)); fi
   if [ "$P" -lt 10 ]; then P=10; fi
   eval "i=\$_cli_to1"; eval "min=\$_cli_tp$i"
-  eval "i=\$_cli_to$n"; eval "max=\$_cli_tp$i"
   r=1
   while [ "$r" -le "$n" ]; do  # each track's line runs from the first column that involves it to the last
     eval "i=\$_cli_to$r"; eval "a=\$_cli_tl$i b=\$_cli_tf$i p=\$_cli_tp$i"
@@ -908,26 +1080,43 @@ EOF
   done
   l=1
   while [ "$l" -le "$L" ]; do
-    eval "lo=\$_cli_tlo$l hi=\$_cli_thi$l"
-    _cli_rep ' ' "$lo"; cells=$_CLI_R; _cli_rep - $((hi - lo + 1)); eval "_cli_tg$l=\$cells\$_CLI_R"
+    eval "lo=\$_cli_tlo$l hi=\$_cli_thi$l gap=\${_cli_tgap$l:-0}"
+    if [ "$gap" -eq 1 ]; then eval "_cli_tg$l=''"
+    else _cli_rep ' ' "$lo"; cells=$_CLI_R; _cli_rep - $((hi - lo + 1)); eval "_cli_tg$l=\$cells\$_CLI_R"; fi
     l=$((l + 1))
+  done
+  r=1
+  while [ "$r" -le "$n" ]; do  # the spans: s where one starts, t where it ends, u where it is still open
+    eval "i=\$_cli_to$r"; eval "a=\$_cli_tl$i col=\$_cli_tk$i sp=\$_cli_ts$i e=\$_cli_te$i u=\$_cli_tu$i"
+    r=$((r + 1))
+    if [ "$sp" -eq 0 ]; then continue; fi
+    _cli_tl_col "$e"; hi=$_CLI_R; lo=$col
+    while [ "$lo" -le "$hi" ]; do
+      if [ "$lo" -eq "$hi" ] && [ "$u" = ... ]; then g=u
+      elif [ "$lo" -eq "$hi" ] && [ "$lo" -gt "$col" ]; then g=t
+      elif [ "$lo" -eq "$col" ] && [ "$lo" -lt "$hi" ]; then g=s
+      else g=m; fi
+      _cli_tl_put "$a" "$lo" "$g"
+      lo=$((lo + 1))
+    done
   done
   i=1
   while [ "$i" -le "$n" ]; do  # the events; O marks a column that holds more than one
-    eval "a=\$_cli_tl$i col=\$_cli_tk$i"; eval "cells=\$_cli_tg$a"
-    case ${cells:$col:1} in o|O) _cli_tl_put "$a" "$col" O;; *) _cli_tl_put "$a" "$col" o;; esac
+    eval "a=\$_cli_tl$i col=\$_cli_tk$i sp=\$_cli_ts$i"; eval "cells=\$_cli_tg$a"
     i=$((i + 1))
+    if [ "$sp" -eq 1 ]; then continue; fi
+    case ${cells:$col:1} in o|O) _cli_tl_put "$a" "$col" O;; *) _cli_tl_put "$a" "$col" o;; esac
   done
   r=1
   while [ "$r" -le "$n" ]; do  # the links between tracks
     eval "i=\$_cli_to$r"; eval "a=\$_cli_tl$i b=\$_cli_tf$i col=\$_cli_tk$i"
     r=$((r + 1))
     if [ "$b" -eq 0 ]; then continue; fi
-    eval "cells=\$_cli_tg$b lo=\$_cli_tlo$b hi=\$_cli_thi$b"
-    case ${cells:$col:1} in o|O) ;; *)
+    eval "cells=\$_cli_tg$b lo=\$_cli_tlo$b hi=\$_cli_thi$b gap=\${_cli_tgap$b:-0}"
+    case ${cells:$col:1} in o|O|s|m|t|u) ;; *)  # a link is never drawn over an event, nor over a span
       up=0; down=0
-      if [ "$lo" -lt "$col" ]; then up=1; fi
-      if [ "$hi" -gt "$col" ]; then down=1; fi
+      if [ "$gap" -eq 0 ] && [ "$lo" -lt "$col" ]; then up=1; fi
+      if [ "$gap" -eq 0 ] && [ "$hi" -gt "$col" ]; then down=1; fi
       if [ "$b" -lt "$a" ]; then
         case $up$down in 11) g=a;; 10) g=b;; 01) g=c;; *) g=d;; esac
       else
@@ -939,9 +1128,9 @@ EOF
     if [ "$b" -lt "$a" ]; then left=$b; right=$a; fi
     l=$((left + 1))
     while [ "$l" -lt "$right" ]; do
-      eval "cells=\$_cli_tg$l lo=\$_cli_tlo$l hi=\$_cli_thi$l"
-      case ${cells:$col:1} in o|O) ;; *)
-        if [ "$lo" -le "$col" ] && [ "$hi" -ge "$col" ]; then _cli_tl_put "$l" "$col" x; else _cli_tl_put "$l" "$col" d; fi;;
+      eval "cells=\$_cli_tg$l lo=\$_cli_tlo$l hi=\$_cli_thi$l gap=\${_cli_tgap$l:-0}"
+      case ${cells:$col:1} in o|O|s|m|t|u) ;; *)
+        if [ "$gap" -eq 0 ] && [ "$lo" -le "$col" ] && [ "$hi" -ge "$col" ]; then _cli_tl_put "$l" "$col" x; else _cli_tl_put "$l" "$col" d; fi;;
       esac
       l=$((l + 1))
     done
@@ -951,7 +1140,7 @@ EOF
   case $kind in  # the axis
     order)
       _cli_tl_tick 0 "$when"
-      if [ "$n" -gt 1 ]; then eval "i=\$_cli_to$n"; eval "when=\$_cli_tw$i"; _cli_tl_tick $((P - ${#when})) "$when"; fi;;
+      if [ "$n" -gt 1 ]; then eval "i=\$_cli_to$n"; eval "when=\$_cli_tw$i"; _cli_len "$when"; _cli_tl_tick $((P - _CLI_R)) "$when"; fi;;
     number)
       _cli_tl_tick 0 "$min"
       if [ "$max" -ne "$min" ]; then _cli_tl_tick $((P - ${#max})) "$max"; fi;;
@@ -1013,6 +1202,7 @@ EOF
     cells=${cells//a/$_CLI_G_TT}; cells=${cells//b/$_CLI_G_TR}; cells=${cells//c/$_CLI_G_TL}
     cells=${cells//e/$_CLI_G_TB}; cells=${cells//f/$_CLI_G_BR}; cells=${cells//g/$_CLI_G_BL}
     cells=${cells//d/$_CLI_G_V}
+    cells=${cells//s/$_CLI_G_SPAN_L}; cells=${cells//m/$_CLI_G_SPAN}; cells=${cells//t/$_CLI_G_SPAN_R}; cells=${cells//u/$_CLI_G_OPEN}
     if [ "$nw" -gt 0 ]; then _cli_fit "$track" "$nw" l; cells="$_CLI_R  $cells"; fi
     printf '  %s%s%s\n' "$c" "$cells" "$CLI_RESET"
     l=$((l + 1))
@@ -1023,11 +1213,13 @@ EOF
 _cli_tl_free() {  # EVENTS TRACKS   forget what cli_timeline kept
   local i=1
   while [ "$i" -le "$1" ]; do
-    unset "_cli_tw$i" "_cli_tx$i" "_cli_tl$i" "_cli_tf$i" "_cli_tp$i" "_cli_to$i" "_cli_tk$i"; i=$((i + 1))
+    unset "_cli_tw$i" "_cli_tx$i" "_cli_tl$i" "_cli_tf$i" "_cli_tp$i" "_cli_to$i" "_cli_tk$i" \
+      "_cli_tu$i" "_cli_te$i" "_cli_ts$i" "_cli_tW$i"
+    i=$((i + 1))
   done
   i=1
   while [ "$i" -le "$2" ]; do
-    unset "_cli_tn$i" "_cli_tc$i" "_cli_tlo$i" "_cli_thi$i" "_cli_tg$i"; i=$((i + 1))
+    unset "_cli_tn$i" "_cli_tc$i" "_cli_tlo$i" "_cli_thi$i" "_cli_tg$i" "_cli_tgap$i"; i=$((i + 1))
   done
 }
 
@@ -1246,7 +1438,7 @@ cli_tree() {  # cli_tree [-d DEPTH] [-s SEP] ROW...   (or rows on stdin) a tree 
     _cli_f_name "$name" "$k"; name=$_CLI_R
     eval "_cli_vt$r=\$name"
     if [ -n "$note" ]; then
-      level=$((${#draw} + ${#name})); if [ "$more" -eq 1 ]; then level=$((level + 1 + ${#ell})); fi
+      _cli_len "$name"; level=$((${#draw} + _CLI_R)); if [ "$more" -eq 1 ]; then level=$((level + 1 + ${#ell})); fi
       if [ "$level" -gt "$w" ]; then w=$level; fi
     fi
   done
@@ -1259,7 +1451,7 @@ cli_tree() {  # cli_tree [-d DEPTH] [-s SEP] ROW...   (or rows on stdin) a tree 
       if [ "$more" -eq 1 ]; then text="$text $ell"; fi
       if [ -n "$note" ]; then text="$text$_CLI_TAB$note"; fi
     else
-      level=$((${#draw} + ${#name}))
+      _cli_len "$name"; level=$((${#draw} + _CLI_R))
       text=${draw:+$CLI_DIM$draw$CLI_RESET}
       if [ "$k" = f ]; then text="$text$name"; else text="$text$CLI_BLUE$name$CLI_RESET"; fi
       if [ "$more" -eq 1 ]; then text="$text $CLI_DIM$ell$CLI_RESET"; level=$((level + 1 + ${#ell})); fi
@@ -1650,6 +1842,78 @@ cli_tasks_done() {  # cli_tasks_done   end the group: one line for the whole; st
   done
   _CLI_K_T0='' _CLI_K_N=0 _CLI_K_DRAWN=0
   return "$rc"
+}
+
+# A block of any content that is redrawn in place: _CLI_L_ON (there is one) _CLI_L_LAST (the
+# block drawn last) _CLI_L_SHOWN (the one a log or an agent got last) _CLI_L_AT (when that was)
+# _CLI_L_DRAWN (its lines on the screen).
+
+cli_live() {  # cli_live [-e SECONDS] COMMAND [ARGS...]   what COMMAND prints takes the place of what the call before drew
+  # A terminal gets the block redrawn in place, and status lines go above it. A log gets it when
+  # it is first drawn, then at most every SECONDS (default 5), and at the end; an agent gets, at
+  # the same moments, only the lines that were not in the block it saw last.
+  local every=5 block='' line='' out='' lines=0 w=0
+  if [ "${1:-}" = -e ]; then every=$2; shift 2; fi
+  case $every in ''|*[!0-9]*) every=5;; esac
+  # One of this library's functions may be named without its prefix: cli_live kv depth "30 /s".
+  if ! typeset -f "$1" >/dev/null 2>&1 && typeset -f "cli_$1" >/dev/null 2>&1; then
+    line="cli_$1"; shift; set -- "$line" "$@"; line=''
+  fi
+  _cli_width; w=$_CLI_R
+  # The block is printed into a buffer: same reader, same width. Content and status lines both
+  # go into it, in the order they are printed.
+  block=$(_CLI_LIVE_TEXT=''; COLUMNS=$w; "$@" 2>&1)
+  _CLI_L_ON=1 _CLI_L_LAST=$block
+  if [ "$_CLI_MODE" != rich ]; then
+    _cli_now
+    if [ -z "$_CLI_L_AT" ] || [ $((_CLI_R - _CLI_L_AT)) -ge $((every * 1000)) ]; then _cli_live_print; fi
+    return 0
+  fi
+  if [ -n "$block" ]; then
+    while IFS= read -r line; do
+      # A line that is too long would wrap, and the next drawing would start too low.
+      _cli_len "$line"
+      if [ "$_CLI_R" -gt "$w" ]; then _cli_fit "$line" "$w" l; line=$_CLI_R; fi
+      out="$out$line${_CLI_ESC}[K$_CLI_NL"; lines=$((lines + 1))
+    done <<EOF
+$block
+EOF
+  fi
+  if [ "$_CLI_L_DRAWN" -gt 0 ]; then printf '\033[%dA' "$_CLI_L_DRAWN" >&2; fi
+  printf '%s\033[J' "$out" >&2
+  _CLI_L_DRAWN=$lines
+  _CLI_LIVE_TEXT=''
+  if [ "$lines" -gt 0 ]; then
+    _CLI_LIVE_CLEAR="${_CLI_ESC}[${lines}A${_CLI_ESC}[J" _CLI_LIVE_TEXT="$out${_CLI_ESC}[J"
+  fi
+}
+
+_cli_live_print() {  # what a log or an agent gets: the block, or the lines of it that are new
+  local line=''
+  if [ "$_CLI_L_LAST" = "$_CLI_L_SHOWN" ]; then return 0; fi
+  if [ -n "$_CLI_L_LAST" ]; then
+    while IFS= read -r line; do
+      if [ "$_CLI_MODE" = agent ]; then
+        if [ -z "$line" ]; then continue; fi
+        case "$_CLI_NL$_CLI_L_SHOWN$_CLI_NL" in *"$_CLI_NL$line$_CLI_NL"*) continue;; esac
+      fi
+      printf '%s\n' "$line" >&2
+    done <<EOF
+$_CLI_L_LAST
+EOF
+  fi
+  _CLI_L_SHOWN=$_CLI_L_LAST
+  _cli_now; _CLI_L_AT=$_CLI_R
+}
+
+cli_live_done() {  # cli_live_done   end the block: its last state stays on the screen
+  if [ -z "$_CLI_L_ON" ]; then return 0; fi
+  if [ "$_CLI_MODE" = rich ]; then
+    if [ "$_CLI_L_DRAWN" -gt 0 ]; then _CLI_LIVE_TEXT=''; fi
+  else
+    _cli_live_print  # the last state, if it was held back
+  fi
+  _CLI_L_ON='' _CLI_L_LAST='' _CLI_L_SHOWN='' _CLI_L_AT='' _CLI_L_DRAWN=0
 }
 
 cli_spin() {  # cli_spin LABEL COMMAND [ARGS...]   spinner while it runs; its output shows only on failure

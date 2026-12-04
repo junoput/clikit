@@ -1,7 +1,8 @@
 //! Capture what a piece of code prints, for tests.
 //!
 //! A captured run has its own mode, environment and standard input, and touches none of the
-//! real ones, so tests can run in parallel. Only the calling thread is captured.
+//! real ones, so tests can run in parallel. It is a [`Sink`] that is entered, run and ended in
+//! one call; use a [`Sink`] itself to capture in a program, or from several threads.
 //!
 //! ```
 //! use clikit::testing::Session;
@@ -15,72 +16,46 @@
 //! assert_eq!(run.out, "- a\n- b\n");
 //! ```
 
-use std::collections::HashMap;
+use crate::ctx::Mode;
+use crate::sink::Sink;
 
-use crate::ctx::{self, Mode, Scope};
-
-/// What a captured run printed.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Captured {
-    /// Standard output: content.
-    pub out: String,
-    /// Standard error: status lines and prompts.
-    pub err: String,
-}
+pub use crate::sink::{print, Captured};
 
 /// The setting for a captured run.
 pub struct Session {
-    mode: Mode,
-    env: HashMap<String, String>,
-    stdin: String,
+    sink: Sink,
 }
 
 impl Session {
     /// A run in `mode`, 80 columns wide, with a UTF-8 locale, no other environment variables
     /// and empty standard input.
     pub fn new(mode: Mode) -> Session {
-        let mut env = HashMap::new();
-        env.insert("COLUMNS".to_string(), "80".to_string());
-        env.insert("LANG".to_string(), "en_US.UTF-8".to_string());
-        Session { mode, env, stdin: String::new() }
+        Session { sink: Sink::new(mode) }
     }
 
     /// Set an environment variable for the run, such as `NO_COLOR` or `CLI_QUIET`.
-    pub fn env(mut self, name: &str, value: &str) -> Session {
-        self.env.insert(name.to_string(), value.to_string());
-        self
+    pub fn env(self, name: &str, value: &str) -> Session {
+        Session { sink: self.sink.env(name, value) }
+    }
+
+    /// How wide the output may be, in columns.
+    pub fn width(self, columns: usize) -> Session {
+        Session { sink: self.sink.width(columns) }
     }
 
     /// What prompts will read. With `CLI_INTERACTIVE=1` these are key presses.
-    pub fn stdin(mut self, text: &str) -> Session {
-        self.stdin.push_str(text);
-        self
+    pub fn stdin(self, text: &str) -> Session {
+        Session { sink: self.sink.stdin(text) }
     }
 
     /// Run `work` and return what it printed.
     pub fn run(self, work: impl FnOnce()) -> Captured {
-        struct Leave;
-        impl Drop for Leave {
-            fn drop(&mut self) {
-                ctx::leave_scope();
-            }
-        }
-        ctx::enter_scope(Scope::new(self.mode, self.env, &self.stdin));
-        let leave = Leave;
-        work();
-        std::mem::forget(leave);
-        let scope = ctx::leave_scope().expect("the capture is still active");
-        Captured { out: scope.out, err: scope.err }
+        self.sink.run(work);
+        self.sink.finish()
     }
 }
 
 /// Run `work` in `mode` and return what it printed. See [`Session`] for more control.
 pub fn capture(mode: Mode, work: impl FnOnce()) -> Captured {
     Session::new(mode).run(work)
-}
-
-/// Write to standard output the way the crate does, so that a captured run captures it.
-/// For the output a program prints itself, next to what this crate prints for it.
-pub fn print(text: &str) {
-    ctx::out(text);
 }
