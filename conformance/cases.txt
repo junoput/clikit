@@ -4321,3 +4321,537 @@ $ ok Built
 $ mode -e
 |rich
 !✓ Built
+
+[rich] spark: one character per value
+$ spark 0 12 30 31 29.5 30
+|▁▄████
+
+[rich] spark: a gap, a value below zero, and zero is always on the scale
+$ spark 3 x -1 3
+|█ ▁█
+
+[rich] spark: the last values only
+$ spark -w 3 1 2 3 4 5
+|▅▇█
+
+[rich] spark: a steady value is a level line
+$ spark 5 5 5
+$ spark 0 0
+|███
+|▁▁
+
+[rich] spark: decimals are rounded to three
+$ spark 0.0004 0.0005 0.001 +.002
+|▁▅▅█
+
+[rich] spark: without Unicode
+% LANG=C
+$ spark 0 1 2 3 4
+|_.-=#
+
+[plain] spark
+$ spark 0 12 30 31 29.5 30
+|_-####
+
+[agent] spark: the last value and the range
+$ spark 0 12 30 31 29.5 30
+|30 (0..31)
+
+[agent] spark: one value, and none
+$ spark 7.50
+$ spark x
+$ spark
+|7.5
+|
+|
+
+[rich] meter
+% NO_COLOR=1
+$ meter 3.2 8
+|████░░░░░░
+
+[rich] meter: the rest is dimmed
+$ meter -w 4 1 8
+|█\e[2m░░░\e[0m
+
+[rich] meter: half a cell is a cell
+$ meter -w 4 0.9 8
+$ meter -w 4 1 8
+|\e[2m░░░░\e[0m
+|█\e[2m░░░\e[0m
+
+[rich] meter: full, over the limit, below zero, no limit
+% NO_COLOR=1
+$ meter -w 4 8 8
+$ meter -w 4 9 8
+$ meter -w 4 -1 8
+$ meter -w 4 1 0
+|████
+|████
+|░░░░
+|░░░░
+
+[plain] meter
+$ meter -w 8 5 10
+|####----
+
+[agent] meter: the two numbers
+$ meter 3.2 8
+$ meter -w 4 180 200.50
+|3.2/8
+|180/200.5
+
+[rich] live: a block is redrawn in place
+% NO_COLOR=1
+$ live kv depth "30 /s" lidar "10 /s"
+$ live kv depth "28 /s" lidar "10 /s"
+$ live_done
+!  depth: 30 /s\e[K
+!  lidar: 10 /s\e[K
+!\e[J\e[2A  depth: 28 /s\e[K
+!  lidar: 10 /s\e[K
+!\e[J\c
+
+[rich] live: a status line goes above the block
+% NO_COLOR=1
+$ live kv depth "30 /s"
+$ ok saved
+$ live kv depth "28 /s"
+$ live_done
+$ ok after
+!  depth: 30 /s\e[K
+!\e[J\e[1A\e[J✓ saved
+!  depth: 30 /s\e[K
+!\e[J\e[1A  depth: 28 /s\e[K
+!\e[J✓ after
+
+[rich] live: a block that gets shorter, and one that is empty
+% NO_COLOR=1
+$ live list a b c
+$ live list a
+$ live nl
+$ live_done
+!  • a\e[K
+!  • b\e[K
+!  • c\e[K
+!\e[J\e[3A  • a\e[K
+!\e[J\e[1A\e[J\c
+
+[rich] live: a line too long for the terminal is cut
+% COLUMNS=20
+% NO_COLOR=1
+$ live kv key "a value that is much longer than the terminal is wide"
+$ live_done
+!  key: a value that…\e[K
+!\e[J\c
+
+[rich] live: a table in colour
+$ live table "kind|rate" "depth|30 /s"
+$ live_done
+!  \e[1mkind   rate\e[0m\e[K
+!  \e[2m─────  ─────\e[0m\e[K
+!  depth  30 /s\e[K
+!\e[J\c
+
+[rich] live: status lines inside the block
+% NO_COLOR=1
+$ live ok "all good"
+$ live warn "lag is high"
+$ live_done
+!✓ all good\e[K
+!\e[J\e[1A▲ lag is high\e[K
+!\e[J\c
+
+[rich] live: ending without a block
+$ live_done
+$ ok fine
+!\e[32m✓\e[0m fine
+
+[plain] live: the first block, then the last one at the end
+$ live kv depth "30 /s"
+$ live kv depth "28 /s"
+$ live kv depth "27 /s"
+$ live_done
+!  depth: 30 /s
+!  depth: 27 /s
+
+[plain] live: every block with -e 0, unless it is the same again
+$ live -e 0 kv depth "30 /s"
+$ live -e 0 kv depth "28 /s"
+$ live -e 0 kv depth "28 /s"
+$ live_done
+!  depth: 30 /s
+!  depth: 28 /s
+
+[plain] live: a new block after the end
+$ live kv a 1
+$ live_done
+$ live kv a 1
+$ live_done
+!  a: 1
+!  a: 1
+
+[plain] live: the block is written for the reader of standard error
+% CLI_MODE_STDERR=rich
+% NO_COLOR=1
+$ live list a b
+$ live_done
+!  • a\e[K
+!  • b\e[K
+!\e[J\c
+
+[agent] live: only the lines that are new
+$ live -e 0 table "kind|rate" "depth|30 /s" "lidar|10 /s"
+$ live -e 0 table "kind|rate" "depth|28 /s" "lidar|10 /s"
+$ live -e 0 table "kind|rate" "depth|28 /s" "lidar|10 /s"
+$ live_done
+!kind\trate
+!depth\t30 /s
+!lidar\t10 /s
+!depth\t28 /s
+
+[agent] live: the last state at the end
+$ live table "kind|rate" "depth|30 /s" "lidar|10 /s"
+$ live table "kind|rate" "depth|28 /s" "lidar|10 /s"
+$ live table "kind|rate" "depth|27 /s" "lidar|11 /s"
+$ live_done
+!kind\trate
+!depth\t30 /s
+!lidar\t10 /s
+!depth\t27 /s
+!lidar\t11 /s
+
+[rich] timeline: spans with gaps on one track
+% COLUMNS=70
+% NO_COLOR=1
+$ timeline "0|pass 1|first||40" "12|markers|A" "30|markers|B" "44|pass 1|second||52" "52|tracking|lost||58"
+|            0                                                       58
+|  pass 1    ╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸   ╺━━━━━━━╸
+|  markers               ●────────────────●
+|  tracking                                                     ╺━━━━━╸
+
+[plain] timeline: spans with gaps on one track
+% COLUMNS=70
+$ timeline "0|pass 1|first||40" "12|markers|A" "30|markers|B" "44|pass 1|second||52" "52|tracking|lost||58"
+|            0                                                       58
+|  pass 1    [======================================]   [=======]
+|  markers               *----------------*
+|  tracking                                                     [=====]
+
+[rich] timeline: spans in colour
+% COLUMNS=40
+$ timeline "0|a|x||10" "20|a|y||30" "25|b|z"
+|     \e[2m0                                30\e[0m
+|  \e[36ma  ╺━━━━━━━━━━╸           ╺━━━━━━━━━━╸\e[0m
+|  \e[35mb                              ●\e[0m
+
+[rich] timeline: a span still open runs to now
+% COLUMNS=60
+% NO_COLOR=1
+$ timeline -n 70 "0|pass|one||40" "58|pass|two||..."
+|        0                                                 70
+|  pass  ╺━━━━━━━━━━━━━━━━━━━━━━━━━━━━╸            ╺━━━━━━━━▸
+
+[plain] timeline: a span still open runs to the end of the axis
+% COLUMNS=60
+$ timeline "0|pass|one||40" "58|pass|two||..." "80|mark|x"
+|        0                                                 80
+|  pass  [=========================]          [=============>
+|  mark                                                     *
+
+[plain] timeline: now before the last event
+% COLUMNS=60
+$ timeline -n 10 "0|a|x||..." "50|b|y"
+|     0                                                    50
+|  a  [==========>
+|  b                                                        *
+
+[plain] timeline: spans that touch, and a span of one column
+% COLUMNS=40
+$ timeline "0|a|x||50" "50|a|y||100" "70|b|z||71" "72|b|open||..." "100|c|end"
+|     0                               100
+|  a  [================[================]
+|  b                          [=========>
+|  c                                    *
+
+[plain] timeline: an event inside a span
+% COLUMNS=40
+$ timeline "0|a|x||100" "50|a|mark"
+|     0                               100
+|  a  [================*================]
+
+[plain] timeline: links from and through a track with spans
+% COLUMNS=60
+$ timeline "0|a|x||40" "60|a|y||100" "50|d|fork in a gap|a" "20|c|c1" "80|c|c2" "30|d|from inside|a" "70|e|across|a"
+|     0                                                   100
+|  a  [=====================]    |    [=====================]
+|  c             *----+----------+----------+----*
+|  d                  *----------*          |
+|  e                                        *
+
+[plain] timeline: a span that starts with a link
+% COLUMNS=60
+$ timeline "0|main|m1" "100|main|m2" "40|job|run|main|80"
+|        0                                                100
+|  main  *-------------------+------------------------------*
+|  job                       [====================]
+
+[plain] timeline: spans with dates
+% COLUMNS=60
+$ timeline "2026-03-01|trip|Rome||2026-03-10" "2026-03-20|trip|Oslo||2026-04-02" "2026-03-15|work|deadline"
+|        2026-03-01        03-12      03-19      03-26
+|  trip  [=============]               [====================]
+|  work                        *
+
+[plain] timeline: text for when, a span is a moment
+% COLUMNS=40
+$ timeline "first|a|x||second" "second|a|y"
+|     first                        second
+|  a  *---------------------------------*
+
+[plain] timeline: text for when, one row per event shows until
+$ timeline -v "first|a|x||second" "second|a|y"
+|  *  first - second  a  x
+|  *  second          a  y
+
+[plain] timeline: until before when
+% COLUMNS=40
+$ timeline "50|a|x||10" "100|b|y"
+|     50                              100
+|  a  =
+|  b                                    *
+
+[rich] timeline: spans, one row per event
+% NO_COLOR=1
+$ timeline -v -n 70 "0|pass 1|first pass||40" "12|markers|marker A" "30|markers|marker B" "44|pass 1|second pass||52" "52|tracking|lost|pass 1|58" "58|pass 1|third pass||..."
+|  ●      0 – 40   pass 1    first pass
+|  │ ●    12       markers   marker A
+|  │ ●    30       markers   marker B
+|  ●      44 – 52  pass 1    second pass
+|  ╰───●  52 – 58  tracking  lost
+|  ●   │  58 – …   pass 1    third pass
+
+[plain] timeline: spans, one row per event, newest first
+$ timeline -v -r "0|pass 1|first pass||40" "12|markers|marker A" "30|markers|marker B" "44|pass 1|second pass||52" "52|tracking|lost|pass 1|58" "58|pass 1|third pass||..."
+|  *   |  58 - ...  pass 1    third pass
+|  +---*  52 - 58   tracking  lost
+|  *      44 - 52   pass 1    second pass
+|  | *    30        markers   marker B
+|  | *    12        markers   marker A
+|  *      0 - 40    pass 1    first pass
+
+[plain] timeline: one row per event, the line of a span runs through the rows inside it
+$ timeline -v "0|a|long||100" "10|b|b1" "50|a|inner||60" "55|c|c1" "100|b|b2" "120|a|after||130" "125|c|c2"
+|  *      0 - 100    a  long
+|  | *    10         b  b1
+|  * |    50 - 60    a  inner
+|  | | *  55         c  c1
+|  | * |  100        b  b2
+|  *   |  120 - 130  a  after
+|  |   *  125        c  c2
+
+[plain] timeline: one row per event, links to a track with spans
+$ timeline -v "0|a|x||40" "20|b|fork|a" "50|b|merge in a gap|a" "60|a|y||70" "65|b|again|a"
+|  *    0 - 40   a  x
+|  +-*  20       b  fork
+|  --*  50       b  merge in a gap
+|  * |  60 - 70  a  y
+|  +-*  65       b  again
+
+[agent] timeline: spans
+$ timeline -n 70 "44|pass 1|second pass||52" "0|pass 1|first pass||40" "52|tracking|lost|pass 1|58" "58|pass 1|||..." "60|mark"
+|0\tpass 1\tfirst pass\tuntil: 40
+|44\tpass 1\tsecond pass\tuntil: 52
+|52\ttracking\tlost\tfrom: pass 1\tuntil: 58
+|58\tpass 1\t\tuntil: ...
+|60\tmark
+
+[rich] timeline: a coloured label keeps the columns straight
+% NO_COLOR=1
+$ timeline -v "1|a|\e[32mok\e[0m" "2|bb|plain" "3|\e[31mc\e[0m|\e[1mbold\e[0m"
+|  ●      1  a   \e[32mok\e[0m
+|    ●    2  bb  plain
+|      ●  3  \e[31mc\e[0m   \e[1mbold\e[0m
+
+[rich] timeline: a coloured when keeps the columns straight
+% NO_COLOR=1
+% COLUMNS=40
+$ timeline -v "\e[2mearly\e[0m|a|x" "much later|a|y"
+$ timeline "\e[2mearly\e[0m|a|x" "much later|a|y"
+|  ●  \e[2mearly\e[0m       a  x
+|  ●  much later  a  y
+|     \e[2mearly\e[0m                    much later
+|  a  ●─────────────────────────────────●
+
+[rich] timeline: a coloured when at the end of the axis, and a coloured track name that is the longest
+% COLUMNS=40
+% NO_COLOR=1
+$ timeline "early|a|x" "\e[2mmuch later\e[0m|a|y"
+$ timeline "1|\e[31mcoloured\e[0m|x" "2|short|y"
+|     early                    \e[2mmuch later\e[0m
+|  a  ●─────────────────────────────────●
+|            1                          2
+|  \e[31mcoloured\e[0m  ●
+|  short                                ●
+
+[rich] timeline: coloured track names along an axis
+% COLUMNS=40
+% NO_COLOR=1
+$ timeline "1|\e[31mred\e[0m|x" "2|a longer name|y"
+|                 1                     2
+|  \e[31mred\e[0m            ●
+|  a longer name                        ●
+
+[rich] timeline: a coloured label that is cut loses its colour
+% COLUMNS=30
+% NO_COLOR=1
+$ timeline -v "1|a|\e[32ma very long label that does not fit the terminal\e[0m"
+|  ●  1  a  a very long label …
+
+[rich] tree: a coloured name keeps the notes in one column
+% NO_COLOR=1
+$ tree "\e[32mnew.txt\e[0m|added" "an-older-file.txt|kept"
+|\e[32mnew.txt\e[0m            added
+|an-older-file.txt  kept
+
+[rich] tree: a coloured name that is the longest
+% NO_COLOR=1
+$ tree "\e[32ma-new-and-long-name.txt\e[0m|added" "old.txt|kept" "dir/\e[1mbold\e[0m|inside"
+|\e[32ma-new-and-long-name.txt\e[0m  added
+|old.txt                  kept
+|dir/
+|╰── \e[1mbold\e[0m                 inside
+
+[agent] help: the whole reference in one page
+$ app todo "A tiny todo list" 1.0.0
+$ opt "-v, --verbose" "Say more"
+$ cmd add "Add a task"
+$ args "<text>"
+$ opt "-p, --priority <n>" "1 (high) to 3 (low)" 2
+$ example "todo add \"Buy milk\" -p 1"
+$ cmd list "Show the tasks"
+$ opt "-a, --all" "Include finished tasks"
+$ cmd clear
+$ help
+|todo 1.0.0 - A tiny todo list
+|usage: todo <command> [args]
+|commands:
+|  add <text>  Add a task
+|    -p, --priority <n>  1 (high) to 3 (low) (default: 2)
+|  list  Show the tasks
+|    -a, --all  Include finished tasks
+|  clear \s
+|options:
+|  -v, --verbose  Say more
+
+[agent] help: one command
+$ app todo "A tiny todo list" 1.0.0
+$ opt "-v, --verbose" "Say more"
+$ cmd add "Add a task"
+$ args "<text>"
+$ opt "-p, --priority <n>" "1 (high) to 3 (low)" 2
+$ example "todo add \"Buy milk\" -p 1"
+$ cmd list "Show the tasks"
+$ help add
+|todo add <text>  Add a task
+|  -p, --priority <n>  1 (high) to 3 (low) (default: 2)
+|  -v, --verbose  Say more
+|  e.g. todo add "Buy milk" -p 1
+
+[agent] help: an unknown command
+$ app todo "A tiny todo list" 1.0.0
+$ cmd add "Add a task"
+$ cmd list "Show the tasks"
+$ help lst
+!error: unknown command 'lst'; commands: add list
+= 2
+
+[rich] help: the page people read
+$ app todo "A tiny todo list" 1.0.0
+$ opt "-v, --verbose" "Say more"
+$ cmd add "Add a task"
+$ opt "-p, --priority <n>" "1 (high) to 3 (low)" 2
+$ cmd list "Show the tasks"
+$ help
+|\e[1mtodo\e[0m 1.0.0 - A tiny todo list
+|
+|\e[1mUSAGE\e[0m
+|  todo <command> [options]
+|
+|\e[1mCOMMANDS\e[0m
+|  \e[36madd \e[0m  Add a task
+|  \e[36mlist\e[0m  Show the tasks
+|
+|\e[1mOPTIONS\e[0m
+|  \e[36m-v, --verbose    \e[0m  Say more
+|  \e[36m-h, --help       \e[0m  Show help (also: todo help <command>)
+|  \e[36m-V, --version    \e[0m  Show the version
+|  \e[36m-i, --interactive\e[0m  Start the interactive prompt
+|  \e[36m--agent, --plain \e[0m  Terse output for LLM agents / no colours
+
+[plain] help: the page people read
+$ app todo "A tiny todo list"
+$ cmd add "Add a task"
+$ cmd list "Show the tasks"
+$ help
+|todo - A tiny todo list
+|
+|USAGE
+|  todo <command> [options]
+|
+|COMMANDS
+|  add   Add a task
+|  list  Show the tasks
+|
+|OPTIONS
+|  -h, --help         Show help (also: todo help <command>)
+|  -i, --interactive  Start the interactive prompt
+|  --agent, --plain   Terse output for LLM agents / no colours
+
+[rich] help: one command
+% NO_COLOR=1
+$ app todo "A tiny todo list" 1.0.0
+$ opt "-v, --verbose" "Say more"
+$ cmd add "Add a task"
+$ args "<text>"
+$ opt "-p, --priority <n>" "1 (high) to 3 (low)" 2
+$ example "todo add \"Buy milk\" -p 1"
+$ example "todo add Later -p 3"
+$ cmd list "Show the tasks"
+$ help add
+$ help list
+|todo add - Add a task
+|
+|USAGE
+|  todo add [options] <text>
+|
+|OPTIONS
+|  -p, --priority <n>  1 (high) to 3 (low) (default: 2)
+|  -v, --verbose       Say more
+|
+|EXAMPLES
+|  todo add "Buy milk" -p 1
+|  todo add Later -p 3
+|todo list - Show the tasks
+|
+|USAGE
+|  todo list [options]
+|
+|OPTIONS
+|  -v, --verbose  Say more
+
+[plain] help: an unknown command, with a guess
+$ app todo
+$ cmd add "Add a task"
+$ cmd list "Show the tasks"
+$ cmd load "Read tasks from a file"
+$ help li
+$ help lx
+$ help zzz
+![ERROR] unknown command 'li'. Did you mean 'list'?
+!Run 'todo help' to see every command.
+![ERROR] unknown command 'lx'. Did you mean 'list'?
+!Run 'todo help' to see every command.
+![ERROR] unknown command 'zzz'
+!Run 'todo help' to see every command.
+= 2

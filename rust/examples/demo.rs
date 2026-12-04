@@ -36,6 +36,10 @@ enum Section {
     Timeline,
     /// Trees of paths or files, and walking through one
     Tree,
+    /// A block of any content, redrawn in place
+    Live,
+    /// Output into a buffer, as styled runs, and help pages from plain data
+    Embed,
     /// A line editor for a prompt of your own
     Editor,
     /// Stopwatches, countdown, durations
@@ -59,12 +63,14 @@ enum Section {
     Interactive,
 }
 
-const SECTIONS: [(&str, &str); 10] = [
+const SECTIONS: [(&str, &str); 12] = [
     ("messages", "Status lines, steps, styled text"),
     ("layout", "Headers, boxes, rules"),
     ("lists", "Lists, key/values, tables"),
     ("timeline", "Events on tracks: along a time axis, or one per row"),
     ("tree", "Trees of paths or files, and walking through one"),
+    ("live", "A block of any content, redrawn in place"),
+    ("embed", "Output into a buffer, as styled runs, and help pages from plain data"),
     ("editor", "A line editor for a prompt of your own"),
     ("time", "Stopwatches, countdown, durations"),
     ("progress", "Progress bars, tasks under one total, spinner"),
@@ -151,7 +157,130 @@ fn lists() {
         ],
         ["日本語の名前".to_string(), cli::style("dim", "never"), "00008101-000A1B2C3D4E5F60".to_string()],
     ]);
+    cli::hint("A sparkline and a meter fit in a cell: how something went, and how full something is. The bar takes");
+    cli::hint("the colour around it, and an agent gets the numbers instead:");
+    let (camera, lidar) =
+        ([30.0, 29.0, 30.0, 12.0, 11.0, 13.0, 28.0, 30.0], [10.0, 10.0, 9.0, 10.0, f64::NAN, 10.0, 10.0, 9.0]);
+    cli::table(&[
+        ["Stream".to_string(), "Now".to_string(), "Lately".to_string(), "Buffer".to_string()],
+        ["camera".to_string(), "30 /s".to_string(), cli::spark(&camera, 0), cli::meter(3.2, 8.0, 10)],
+        [
+            "lidar".to_string(),
+            "9 /s".to_string(),
+            cli::spark(&lidar, 0),
+            cli::style("yellow", cli::meter(7.1, 8.0, 10)),
+        ],
+    ]);
     cli::hint("Each stream is judged on its own: in \"demo lists | cat\" the tables are plain and these hints keep their look.");
+}
+
+/// The frames a camera delivered in each second: steady, with a bad patch in the middle.
+fn camera_rate(tick: u32) -> u32 {
+    match tick {
+        10..=13 => 11 + tick % 3,
+        _ => 30 - (tick * 7) % 4,
+    }
+}
+
+fn live() {
+    cli::header("A block that is redrawn in place");
+    cli::hint("Any content can be the block: here a table with a sparkline and a meter in its cells. A log gets");
+    cli::hint("the block now and then, and an agent only the rows that changed.");
+    let (mut camera, mut lidar) = (Vec::new(), Vec::new());
+    let mut block = cli::Live::new();
+    for tick in 1..=24u32 {
+        camera.push(f64::from(camera_rate(tick)));
+        lidar.push(f64::from(10 - tick % 2));
+        let state = match camera_rate(tick) < 20 {
+            true => cli::style("yellow", "lagging"),
+            false => cli::style("green", "ok"),
+        };
+        let buffer = cli::meter(f64::from(tick), 24.0, 12);
+        let buffer = if tick > 18 { cli::style("yellow", buffer) } else { buffer };
+        block.draw(|| {
+            cli::table(&[
+                ["Stream".to_string(), "Rate".to_string(), "Last 20".to_string(), "State".to_string()],
+                ["camera".to_string(), format!("{} /s", camera_rate(tick)), cli::spark(&camera, 20), state],
+                [
+                    "lidar".to_string(),
+                    format!("{} /s", 10 - tick % 2),
+                    cli::spark(&lidar, 20),
+                    cli::style("green", "ok"),
+                ],
+            ]);
+            cli::kv(&[("buffer", buffer), ("elapsed", format!("{tick} s"))]);
+        });
+        if tick == 12 {
+            cli::warn("A message goes above the block, not through it");
+        }
+        work(150);
+    }
+    block.end();
+    cli::ok("Recording saved");
+}
+
+fn embed() {
+    cli::header("Output into a buffer");
+    cli::hint("A program with a window of its own prints into a sink instead of the terminal: in the mode and at the");
+    cli::hint("width it asks for, from any thread. Here a worker thread fills one that is 34 columns wide:");
+    let sink = cli::Sink::new(cli::Mode::Rich).width(34);
+    let pane = sink.handle();
+    let worker = std::thread::spawn(move || {
+        pane.enter(|| {
+            cli::ok("Import finished");
+            cli::warn("2 files were skipped");
+            cli::table(&[
+                ["Stage".to_string(), "State".to_string(), "What it does".to_string()],
+                ["read".to_string(), cli::style("green", "done"), "Reads every file of the folder".to_string()],
+                ["index".to_string(), cli::style("bold red", "failed"), "Builds the search index".to_string()],
+            ]);
+        })
+    });
+    worker.join().expect("the worker thread");
+    let printed = sink.finish();
+    // Shown with its colours where there are colours; elsewhere as the text a screen would show.
+    let mut screen = cli::Screen::new();
+    screen.feed(&printed.err);
+    screen.feed(&printed.out);
+    let text = if cli::color() { format!("{}{}", printed.err, printed.out) } else { screen.text() };
+    cli::boxed(Some("what the sink holds"), &text.lines().collect::<Vec<_>>());
+    cli::hint(
+        "The same output as runs of text with a style: nothing to parse, and a role to pick a colour of your own by.",
+    );
+    let mut runs = vec![["Text".to_string(), "Style".to_string(), "Role".to_string()]];
+    for line in cli::spans(&printed.err).iter().chain(&cli::spans(&printed.out)) {
+        for run in line.iter().filter(|run| !run.style.is_plain()) {
+            let mut style: Vec<String> = Vec::new();
+            style.extend(run.style.bold.then(|| "bold".to_string()));
+            style.extend(run.style.dim.then(|| "dim".to_string()));
+            style.extend(run.style.color.map(|color| format!("{color:?}").to_lowercase()));
+            let role = run.style.role().map_or("-".to_string(), |role| format!("{role:?}"));
+            runs.push([format!("{:?}", run.text), style.join(" "), role]);
+        }
+    }
+    cli::table(&runs);
+
+    cli::header("Help pages from plain data");
+    cli::hint("For a program that parses its own commands: say what they are, and get the pages, the page an agent");
+    cli::hint("reads, the error for a command that does not exist, and what Tab completes.");
+    let page = cli::Help::new("notes")
+        .version("1.2.0")
+        .about("Keep notes in plain files")
+        .option(cli::Opt::new("-d, --dir <path>", "Where the notes are").default_value("~/notes"))
+        .command(
+            cli::Cmd::new("add", "Write a new note")
+                .args("<title>")
+                .option(cli::Opt::new("-t, --tag <name>", "File it under a tag"))
+                .example("notes add \"Shopping\" -t home"),
+        )
+        .command(cli::Cmd::new("list", "Show the notes").option(cli::Opt::new("-a, --all", "Archived ones too")))
+        .command(cli::Cmd::new("search", "Find notes by their text").args("<words>..."));
+    page.print();
+    cli::nl();
+    page.print_for(&["add"]);
+    cli::nl();
+    let status = page.unknown("lst");
+    cli::kv(&[("exit status", status.to_string()), ("Tab after \"add -\"", page.complete("add -").join(" "))]);
 }
 
 fn time() {
@@ -484,6 +613,20 @@ fn timeline() {
         ["12:40", "", "Lunch"],
         ["19:05", "", "Dinner"],
     ]);
+    cli::hint("A fifth cell says until when: the row is a span, and a track of spans shows the gaps between them.");
+    cli::hint("\"...\" is a span that is still open: it runs up to now. A label may be coloured:");
+    let down = cli::style("red", "database down");
+    let morning: [&[&str]; 7] = [
+        &["2026-11-12 09:00", "build", "nightly", "", "2026-11-12 09:40"],
+        &["2026-11-12 09:45", "deploys", "v2.3.9"],
+        &["2026-11-12 10:05", "build", "pull request 41", "", "2026-11-12 10:30"],
+        &["2026-11-12 10:35", "deploys", "v2.4.0"],
+        &["2026-11-12 10:50", "incident", &down, "deploys", "2026-11-12 11:20"],
+        &["2026-11-12 11:25", "deploys", "v2.4.1"],
+        &["2026-11-12 11:30", "build", "release", "", "..."],
+    ];
+    cli::Timeline::new().now("2026-11-12 12:00").print(&morning);
+    cli::Timeline::new().now("2026-11-12 12:00").vertical(true).print(&morning);
 }
 
 fn tree() {
@@ -577,6 +720,8 @@ fn run(section: Section) -> i32 {
         Section::Lists => lists(),
         Section::Timeline => timeline(),
         Section::Tree => tree(),
+        Section::Live => live(),
+        Section::Embed => embed(),
         Section::Editor => editor(),
         Section::Time => time(),
         Section::Progress => progress(),
@@ -589,6 +734,8 @@ fn run(section: Section) -> i32 {
                 Section::Lists,
                 Section::Timeline,
                 Section::Tree,
+                Section::Live,
+                Section::Embed,
                 Section::Editor,
                 Section::Time,
                 Section::Progress,

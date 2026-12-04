@@ -38,6 +38,10 @@ TYPING, PAUSE, HOLD = 0.09, 0.5, 3.5  # seconds: between two keys, between two t
 BACKUPS = '''"2024-02-01 | iPhone 12 | 38.7 GB" "2024-07-11 | iPad | 11.9 GB" "2025-01-15 | iPhone 12 | 40.2 GB" \\
   "2025-06-01 | iPhone 15 | continues iPhone 12 | iPhone 12" "2025-11-20 | iPad | 12.8 GB" \\
   "2026-09-14 | iPhone 15 | combined with iPad | iPad" "2026-11-20 | iPhone 15 | 44.9 GB"'''
+MORNING = '''"2026-11-12 09:00 | build | nightly | | 2026-11-12 09:40" "2026-11-12 09:45 | deploys | v2.3.9" \\
+  "2026-11-12 10:05 | build | pull request 41 | | 2026-11-12 10:30" "2026-11-12 10:35 | deploys | v2.4.0" \\
+  "2026-11-12 10:50 | incident | $(cli_style red "database down") | deploys | 2026-11-12 11:20" \\
+  "2026-11-12 11:25 | deploys | v2.4.1" "2026-11-12 11:30 | build | release | | ..."'''
 FILES = '''"Photos/2024/rome.jpg | 2.1 MB" "Photos/2024/wedding.jpg | 3.4 MB" "Photos/2025/hiking.jpg | 1.8 MB" \\
   "Notes/todo.txt | 4 KB" "Notes/ideas.md | 12 KB" "Contacts.vcf | 310 KB"'''
 
@@ -47,6 +51,7 @@ FILES = '''"Photos/2024/rome.jpg | 2.1 MB" "Photos/2024/wedding.jpg | 3.4 MB" "P
 #             a key at a time (an escape sequence at once), with a pause before the next item.
 #   animate   record the run as it happens, and play it back in a loop
 #   cut       for a still picture: drop the output from the last match on (back=2: the one before)
+#   env       more environment variables for the run
 SHOTS = {
     "tasks": dict(cols=62, animate=True, show=[
         'cli_tasks "Backup" "Scan | 1" "Photos | 6" "Messages | 2" "Verify | 1"',
@@ -95,6 +100,34 @@ cli_table -k Id "Device | State | Id" \\
   "📱 Kitchen tablet | $(cli_style green online) | 00008030-000123456789ABCD" \\
   "A phone with a rather long name | $(cli_style red failed) | 00008150-001A2B3C4D5E6F78" \\
   "日本語の名前 | $(cli_style dim never) | 00008101-000A1B2C3D4E5F60\""""),
+    "spark": dict(cols=62, show=['cli_table "Stream | Now | Lately | Buffer" \\',
+                                 '  "camera | 30 /s | $(cli_spark 30 29 30 27 ...) | $(cli_meter 3.2 8)" ...'], code="""
+cli_table "Stream | Now | Lately | Buffer" \\
+  "camera | 30 /s | $(cli_spark 30 29 30 27 21 12 6 11 19 26 30 29) | $(cli_style green "$(cli_meter 3.2 8)")" \\
+  "lidar | 9 /s | $(cli_spark 10 10 9 10 10 - - 10 10 9 10 9) | $(cli_style yellow "$(cli_meter 7.1 8)")" \\
+  "upload | 25 MB/s | $(cli_spark 1 2 4 7 11 16 14 9 12 18 22 25) | $(cli_style red "$(cli_meter 7.9 8)")\""""),
+    "live": dict(cols=62, animate=True, show=['cli_live streams "$tick"       # in your loop: any content', 'cli_live_done'],
+                 code="""
+rate() { if [ $1 -ge 10 ] && [ $1 -le 13 ]; then RATE=$((11 + $1 % 3)); else RATE=$((30 - ($1 * 7) % 4)); fi; }
+streams() {
+  local state buffer
+  rate $1
+  if [ $RATE -lt 20 ]; then state=$(cli_style yellow lagging); else state=$(cli_style green ok); fi
+  buffer=$(cli_meter -w 12 $1 24); if [ $1 -gt 18 ]; then buffer=$(cli_style yellow "$buffer"); fi
+  cli_table "Stream | Rate | Last 20 | State" \\
+    "camera | $RATE /s | $(cli_spark -w 20 $CAMERA) | $state" \\
+    "lidar | $((10 - $1 % 2)) /s | $(cli_spark -w 20 $LIDAR) | $(cli_style green ok)"
+  cli_kv buffer "$buffer" elapsed "$1 s"
+}
+tick=0 CAMERA='' LIDAR=''
+while [ $tick -lt 24 ]; do
+  tick=$((tick + 1)); rate $tick; CAMERA="$CAMERA $RATE" LIDAR="$LIDAR $((10 - tick % 2))"
+  cli_live streams $tick
+  if [ $tick -eq 12 ]; then cli_warn "The camera is slow"; fi
+  sleep 0.22
+done
+cli_live_done
+cli_ok "Recording saved\""""),
     "layout": dict(cols=62, code="""
 cli_header "Backup"
 cli_list "Photos" "Messages" "Settings"
@@ -102,6 +135,9 @@ cli_kv "Last run" "2026-11-20 09:14" "Kept in" "/Volumes/Backup"
 cli_box -t "Next steps" "Verify the backup" "Unplug the device\""""),
     "timeline": dict(cols=72, show=["cli_timeline ROW...        # WHEN | TRACK | LABEL | FROM", "cli_timeline -v ROW..."],
                      code="cli_timeline %s\ncli_nl\ncli_timeline -v %s" % (BACKUPS, BACKUPS)),
+    "spans": dict(cols=78, show=['cli_timeline -n "2026-11-12 12:00" ROW...   # WHEN | TRACK | LABEL | FROM | UNTIL',
+                                 'cli_timeline -n "2026-11-12 12:00" -v ROW...'],
+                  code='cli_timeline -n "2026-11-12 12:00" %s\ncli_nl\ncli_timeline -n "2026-11-12 12:00" -v %s' % (MORNING, MORNING)),
     "tree": dict(cols=50, show=["cli_tree ROW...            # PATH | NOTE"], code="cli_tree %s" % FILES),
     "browse": dict(cols=72, animate=True, cwd=os.path.join(ROOT, "conformance"),
                    keys=["\x1b[B", "\x1b[C", "\x1b[B", "\x1b[C", "\x1b[B", "\x1b[D", "\x1b[D", "\x1b[B", "\n"],
@@ -119,6 +155,9 @@ cli_multiselect "Notify" email slack pager sms >/dev/null"""),
     "editor": dict(cols=78, animate=True, show=["demo editor"],
                    keys=["op", "\t", "\t", "\n", "open No", "\t", "I", "\t", "\n", "ex", "\t", "\n"],
                    command=[os.path.join(ROOT, "rust", "target", "debug", "examples", "demo"), "editor"]),
+    # Printing into a buffer and reading it back as styled runs is in the Rust crate too.
+    "embed": dict(cols=72, show=["demo embed"], env=dict(CLI_QUIET="1"), cut=r"\n\n[^\n]*Help pages from plain data",
+                  command=[os.path.join(ROOT, "rust", "target", "debug", "examples", "demo"), "embed"]),
     "help": dict(cols=72, show=["todo --help"], code='TODO_FILE=/dev/null "%s" --help' % os.path.join(ROOT, "sh", "examples", "todo.sh")),
 }
 
@@ -194,8 +233,10 @@ class Screen:
 
 # Lines: which sides of the cell the character reaches (left, right, up, down), and a round corner.
 LINES = {"─": "lr", "│": "ud", "├": "udr", "┤": "udl", "┬": "lrd", "┴": "lru", "┼": "lrud",
-         "╭": "rd", "╮": "ld", "╰": "ur", "╯": "ul"}
+         "╭": "rd", "╮": "ld", "╰": "ur", "╯": "ul", "━": "lr", "╺": "r", "╸": "l"}
 ROUND = "╭╮╰╯"
+HEAVY = "━╺╸"  # a span on a timeline: a thick line
+SPARK = "▁▂▃▄▅▆▇"  # the levels of a sparkline below the full block
 
 
 def shape(ch, x, y, colour, opacity):
@@ -207,6 +248,12 @@ def shape(ch, x, y, colour, opacity):
         ring = '<circle cx="%.1f" cy="%.1f" r="4.2" fill="none" stroke="%s" stroke-width="1.4" %s/>' % (cx, cy, colour, look)
         dot = '<circle cx="%.1f" cy="%.1f" r="%s" fill="%s" %s/>' % (cx, cy, 2 if ch == "◉" else 3.6, colour, look)
         return {"●": dot, "◉": ring + dot, "○": ring}[ch]
+    if ch in SPARK:  # as high as its level, on the line a full block stands on; a little wider than the cell, against seams
+        high = (LH - 8) * (SPARK.index(ch) + 1) / 8
+        return '<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" fill="%s" %s/>' % (x, y + LH - 4 - high, CW + 0.5, high, colour, look)
+    if ch == "▸":  # a span that is still open
+        return '<path d="M%.1f %.1f L%.1f %.1f L%.1f %.1f Z" fill="%s" %s/>' % (
+            x - 0.2, cy - 4.5, x + CW - 1, cy, x - 0.2, cy + 4.5, colour, look)
     if ch not in LINES:
         return None
     ends = {"l": (x - 0.2, cy), "r": (x + CW + 0.2, cy), "u": (cx, y - 0.2), "d": (cx, y + LH + 0.2)}
@@ -219,6 +266,8 @@ def shape(ch, x, y, colour, opacity):
             bx, by)
     else:
         path = " ".join("M%.1f %.1f L%.1f %.1f" % (cx, cy, *ends[side]) for side in sides)
+    if ch in HEAVY:
+        return '<path d="%s" fill="none" stroke="%s" stroke-width="4" %s/>' % (path, colour, look)
     return '<path d="%s" fill="none" stroke="%s" stroke-width="1.3" stroke-linecap="square" %s/>' % (path, colour, look)
 
 
@@ -332,6 +381,7 @@ def render(name, shot):
     env.update(CLI_MODE="rich", COLUMNS=str(shot["cols"]), LANG="en_US.UTF-8", TERM="xterm", CLI_AGENT="0")
     if "keys" in shot:
         env["CLI_INTERACTIVE"] = "1"
+    env.update(shot.get("env", {}))
     command = shot.get("command") or ["bash", "-c", '. "%s"\n%s' % (CLI, shot["code"])]
     if not os.path.exists(command[0]) and os.sep in command[0]:
         print("%-12s skipped: %s is not built" % (name, os.path.relpath(command[0], ROOT)))

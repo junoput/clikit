@@ -1,12 +1,12 @@
 //! The reader of the output: the mode, the colours and symbols that follow from it, and the
 //! three streams. Everything else in the crate prints and reads through this module, which
-//! is what lets [`crate::testing`] capture a run.
+//! is what lets a [`crate::Sink`] capture a run.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::sync::mpsc::{sync_channel, Receiver};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 /// Who the output is written for.
@@ -143,6 +143,18 @@ pub(crate) struct Live {
     pub text: String,
 }
 
+/// One of the two streams a program writes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    /// Standard output: content.
+    Out,
+    /// Standard error: status lines, progress, prompts.
+    Err,
+}
+
+/// Gets every piece of text as it is printed, in place of the two buffers.
+pub(crate) type Writer = Box<dyn FnMut(Stream, &str) + Send>;
+
 /// A captured run: its own mode, environment, input and output.
 pub(crate) struct Scope {
     pub live: Option<Live>,
@@ -151,40 +163,106 @@ pub(crate) struct Scope {
     /// For standard output: content.
     pub theme_out: Theme,
     pub env: HashMap<String, String>,
+    /// Variables that are not in `env` are looked up in the real environment.
+    pub real_env: bool,
     pub out: String,
     pub err: String,
+    pub writer: Option<Writer>,
+    /// The capture has ended: what is printed now is dropped.
+    pub closed: bool,
     pub input: VecDeque<u8>,
     pub state: State,
 }
 
 impl Scope {
     pub fn new(mode: Mode, env: HashMap<String, String>, input: &str) -> Scope {
-        let lookup = |name: &str| env.get(name).filter(|v| !v.is_empty()).cloned();
-        let theme_out = Theme::detect(&lookup, false, Some(mode), None);
-        let theme = Theme::detect(&lookup, false, Some(stderr_mode(&lookup).unwrap_or(mode)), None);
+        let plain = Theme { mode, color: false, utf: false };
+        let mut scope = Scope::with_themes(plain, plain, env, false);
+        scope.input = input.bytes().collect();
+        scope.retheme(mode);
+        scope
+    }
+
+    /// A scope that prints the way these themes say, whatever its environment holds.
+    pub fn with_themes(theme: Theme, theme_out: Theme, env: HashMap<String, String>, real_env: bool) -> Scope {
         Scope {
             live: None,
             theme,
             theme_out,
             env,
+            real_env,
             out: String::new(),
             err: String::new(),
-            input: input.bytes().collect(),
+            writer: None,
+            closed: false,
+            input: VecDeque::new(),
             state: State::default(),
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Option<String> {
+        match self.env.get(name) {
+            Some(value) => Some(value.clone()).filter(|v| !v.is_empty()),
+            None if self.real_env => real_env(name),
+            None => None,
+        }
+    }
+
+    /// Work out colours and symbols again: the mode or the environment has changed.
+    pub fn retheme(&mut self, mode: Mode) {
+        let lookup = |name: &str| self.lookup(name);
+        let theme_out = Theme::detect(&lookup, false, Some(mode), None);
+        let theme = Theme::detect(&lookup, false, Some(stderr_mode(&lookup).unwrap_or(mode)), None);
+        (self.theme, self.theme_out) = (theme, theme_out);
+    }
+
+    fn write(&mut self, stream: Stream, text: &str) {
+        if self.closed || text.is_empty() {
+            return;
+        }
+        match (self.writer.as_mut(), stream) {
+            (Some(writer), _) => writer(stream, text),
+            (None, Stream::Out) => self.out.push_str(text),
+            (None, Stream::Err) => self.err.push_str(text),
         }
     }
 }
 
+/// A scope that several threads can print into.
+pub(crate) type Shared = Arc<Mutex<Scope>>;
+
+pub(crate) fn locked(scope: &Shared) -> MutexGuard<'_, Scope> {
+    scope.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 thread_local! {
-    static SCOPE: RefCell<Option<Scope>> = const { RefCell::new(None) };
+    static SCOPE: RefCell<Option<Shared>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn enter_scope(scope: Scope) {
-    SCOPE.with(|s| *s.borrow_mut() = Some(scope));
+/// The scope this thread prints into, if its output is captured.
+pub(crate) fn current() -> Option<Shared> {
+    SCOPE.with(|s| s.borrow().clone())
 }
 
-pub(crate) fn leave_scope() -> Option<Scope> {
-    SCOPE.with(|s| s.borrow_mut().take())
+/// Puts back, when dropped, the scope the thread printed into before.
+pub(crate) struct Entered(Option<Shared>);
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        let before = self.0.take();
+        SCOPE.with(|s| *s.borrow_mut() = before);
+    }
+}
+
+/// From now until the guard is dropped, this thread prints into `scope`.
+pub(crate) fn enter(scope: Shared) -> Entered {
+    Entered(SCOPE.with(|s| s.borrow_mut().replace(scope)))
+}
+
+/// Print into the scope something was made in, wherever it is used: a task handed to a worker
+/// thread still belongs to the capture it came from.
+pub(crate) fn enter_home(home: &Option<Shared>) -> Option<Entered> {
+    home.as_ref().map(|scope| enter(scope.clone()))
 }
 
 pub(crate) fn in_scope() -> bool {
@@ -210,11 +288,20 @@ fn real_env(name: &str) -> Option<String> {
 
 /// An environment variable, if it is set to something.
 pub(crate) fn env(name: &str) -> Option<String> {
-    let scoped =
-        SCOPE.with(|s| s.borrow().as_ref().map(|scope| scope.env.get(name).filter(|v| !v.is_empty()).cloned()));
-    match scoped {
-        Some(value) => value,
+    match current() {
+        Some(scope) => locked(&scope).lookup(name),
         None => real_env(name),
+    }
+}
+
+/// Every variable the scope of this thread sets itself, and whether the real ones show through.
+pub(crate) fn env_view() -> (HashMap<String, String>, bool) {
+    match current() {
+        Some(scope) => {
+            let scope = locked(&scope);
+            (scope.env.clone(), scope.real_env)
+        }
+        None => (HashMap::new(), true),
     }
 }
 
@@ -230,8 +317,9 @@ fn stderr_mode(env: &dyn Fn(&str) -> Option<String>) -> Option<Mode> {
 /// The themes of standard output and of standard error. Each stream is judged on its own: with
 /// `tool > file` the content is plain and the status lines at the terminal stay rich.
 fn themes() -> (Theme, Theme) {
-    if let Some(themes) = SCOPE.with(|s| s.borrow().as_ref().map(|scope| (scope.theme_out, scope.theme))) {
-        return themes;
+    if let Some(scope) = current() {
+        let scope = locked(&scope);
+        return (scope.theme_out, scope.theme);
     }
     if let Some(themes) = *THEME.read().unwrap_or_else(|e| e.into_inner()) {
         return themes;
@@ -257,23 +345,22 @@ pub(crate) fn theme_out() -> Theme {
 }
 
 fn force(change: impl Fn(&mut Forced)) {
-    let in_scope = SCOPE.with(|s| {
-        let mut slot = s.borrow_mut();
-        let Some(scope) = slot.as_mut() else { return false };
-        let env = &scope.env;
-        let lookup = |name: &str| env.get(name).filter(|v| !v.is_empty()).cloned();
-        let apply = |theme: Theme| {
-            let mut forced = Forced { mode: Some(theme.mode), color: None };
-            change(&mut forced);
-            Theme::detect(&lookup, false, forced.mode, forced.color)
+    if let Some(scope) = current() {
+        let mut scope = locked(&scope);
+        let themes = {
+            let lookup = |name: &str| scope.lookup(name);
+            let apply = |theme: Theme| {
+                let mut forced = Forced { mode: Some(theme.mode), color: None };
+                change(&mut forced);
+                Theme::detect(&lookup, false, forced.mode, forced.color)
+            };
+            (apply(scope.theme), apply(scope.theme_out))
         };
-        (scope.theme, scope.theme_out) = (apply(scope.theme), apply(scope.theme_out));
-        true
-    });
-    if !in_scope {
-        change(&mut FORCED.write().unwrap_or_else(|e| e.into_inner()));
-        *THEME.write().unwrap_or_else(|e| e.into_inner()) = None;
+        (scope.theme, scope.theme_out) = themes;
+        return;
     }
+    change(&mut FORCED.write().unwrap_or_else(|e| e.into_inner()));
+    *THEME.write().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// The mode in use, for standard output: what a program's own content should follow.
@@ -324,7 +411,8 @@ pub fn set_color(on: bool) {
 
 /// The mode and colour that were forced, to put back later with [`set_forced`].
 pub(crate) fn forced() -> (Option<Mode>, Option<bool>) {
-    if let Some(theme) = SCOPE.with(|s| s.borrow().as_ref().map(|scope| scope.theme_out)) {
+    if let Some(scope) = current() {
+        let theme = locked(&scope).theme_out;
         return (Some(theme.mode), Some(theme.color));
     }
     let forced = FORCED.read().unwrap_or_else(|e| e.into_inner());
@@ -364,27 +452,26 @@ impl Drop for ModeGuard {
     }
 }
 
-/// The mode, if [`set_mode`] forced one. Child processes are told about it.
+/// The mode, if [`set_mode`] forced one, or the one of a captured run. Child processes are
+/// told about it.
 pub(crate) fn forced_mode() -> Option<Mode> {
+    if let Some(scope) = current() {
+        return Some(locked(&scope).theme_out.mode);
+    }
     FORCED.read().unwrap_or_else(|e| e.into_inner()).mode
 }
 
 pub(crate) fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    let mut f = Some(f);
-    let scoped =
-        SCOPE.with(|s| s.borrow_mut().as_mut().map(|scope| (f.take().expect("called once"))(&mut scope.state)));
-    match scoped {
-        Some(result) => result,
-        None => (f.take().expect("called once"))(&mut STATE.lock().unwrap_or_else(|e| e.into_inner())),
+    match current() {
+        Some(scope) => f(&mut locked(&scope).state),
+        None => f(&mut STATE.lock().unwrap_or_else(|e| e.into_inner())),
     }
 }
 
 fn with_live<R>(f: impl FnOnce(&mut Option<Live>) -> R) -> R {
-    let mut f = Some(f);
-    let scoped = SCOPE.with(|s| s.borrow_mut().as_mut().map(|scope| (f.take().expect("called once"))(&mut scope.live)));
-    match scoped {
-        Some(result) => result,
-        None => (f.take().expect("called once"))(&mut LIVE.lock().unwrap_or_else(|e| e.into_inner())),
+    match current() {
+        Some(scope) => f(&mut locked(&scope).live),
+        None => f(&mut LIVE.lock().unwrap_or_else(|e| e.into_inner())),
     }
 }
 
@@ -419,22 +506,22 @@ pub(crate) fn out(text: &str) {
 }
 
 fn out_raw(text: &str) {
-    let captured = SCOPE.with(|s| s.borrow_mut().as_mut().map(|scope| scope.out.push_str(text)));
-    if captured.is_none() {
-        let mut stream = io::stdout().lock();
-        let _ = stream.write_all(text.as_bytes());
-        let _ = stream.flush();
+    if let Some(scope) = current() {
+        return locked(&scope).write(Stream::Out, text);
     }
+    let mut stream = io::stdout().lock();
+    let _ = stream.write_all(text.as_bytes());
+    let _ = stream.flush();
 }
 
 /// Write status to standard error.
 pub(crate) fn err(text: &str) {
-    let captured = SCOPE.with(|s| s.borrow_mut().as_mut().map(|scope| scope.err.push_str(text)));
-    if captured.is_none() {
-        let mut stream = io::stderr().lock();
-        let _ = stream.write_all(text.as_bytes());
-        let _ = stream.flush();
+    if let Some(scope) = current() {
+        return locked(&scope).write(Stream::Err, text);
     }
+    let mut stream = io::stderr().lock();
+    let _ = stream.write_all(text.as_bytes());
+    let _ = stream.flush();
 }
 
 pub(crate) fn stdin_tty() -> bool {
@@ -488,7 +575,7 @@ fn chomp(mut line: String) -> String {
 }
 
 fn scoped_input<R>(f: impl FnOnce(&mut VecDeque<u8>) -> R) -> Option<R> {
-    SCOPE.with(|s| s.borrow_mut().as_mut().map(|scope| f(&mut scope.input)))
+    current().map(|scope| f(&mut locked(&scope).input))
 }
 
 /// One line of standard input, without its newline. `None` at the end of the input.

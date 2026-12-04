@@ -541,3 +541,381 @@ fn tree_and_browse_take_ragged_owned_and_borrowed_rows() {
     let picked = Session::new(Mode::Agent).stdin("a/b\n");
     picked.run(|| assert_eq!(clikit::Browse::new().ask_rows("Pick", &owned), Ok("a/b".to_string())));
 }
+
+// ── printing into a sink ─────────────────────────────────────────────────────
+
+use clikit::{Cmd, Color, Help, Live, Opt, Role, Screen, Sink, Stream};
+
+#[test]
+fn a_sink_has_its_own_mode_and_width() {
+    let sink = Sink::new(Mode::Rich).width(40).env("NO_COLOR", "1");
+    sink.run(|| {
+        assert_eq!((clikit::mode(), clikit::width(), clikit::color()), (Mode::Rich, 40, false));
+        clikit::hr();
+    });
+    assert_eq!(sink.finish().out, format!("{}\n", "─".repeat(40)));
+    // Two sinks side by side, each in its own mode, on one thread.
+    let (agent, plain) = (Sink::new(Mode::Agent), Sink::new(Mode::Plain));
+    agent.run(|| {
+        clikit::ok("one");
+        plain.run(|| clikit::ok("two"));
+        clikit::ok("three");
+    });
+    assert_eq!(agent.finish().err, "ok: one\nok: three\n");
+    assert_eq!(plain.finish().err, "[OK] two\n");
+}
+
+#[test]
+fn a_handle_prints_into_the_sink_from_another_thread() {
+    let sink = Sink::new(Mode::Agent);
+    let handle = sink.handle();
+    std::thread::spawn(move || handle.enter(|| clikit::ok("from worker"))).join().unwrap();
+    sink.run(|| {
+        // The sink this thread prints into can be taken along.
+        let here = clikit::Handle::current().expect("inside a sink");
+        std::thread::spawn(move || here.enter(|| clikit::list(&["also from a worker"]))).join().unwrap();
+        clikit::ok("from caller");
+    });
+    assert!(clikit::Handle::current().is_none(), "outside the sink again");
+    let printed = sink.finish();
+    assert_eq!(printed.err, "ok: from worker\nok: from caller\n");
+    assert_eq!(printed.out, "- also from a worker\n");
+}
+
+#[test]
+fn tasks_and_bars_report_to_the_sink_they_were_made_in() {
+    // A task handed to a worker thread: its lines belong to the capture, not to the terminal.
+    let run = Session::new(Mode::Plain).run(|| {
+        let tasks = clikit::Tasks::new("Import");
+        let scan = tasks.add("scan-a", 1);
+        scan.start();
+        std::thread::spawn(move || {
+            scan.set(5, 10);
+            scan.done();
+        })
+        .join()
+        .unwrap();
+        tasks.finish();
+    });
+    let lines: Vec<&str> = run.err.lines().collect();
+    assert_eq!(lines.len(), 3, "{}", run.err);
+    assert_eq!(lines[0], "Import: 50% (0/1)", "progress reported by the worker");
+    assert!(lines[1].starts_with("[OK] scan-a ("), "{}", run.err);
+    assert!(lines[2].starts_with("[OK] Import (1/1, "), "{}", run.err);
+
+    // The same for a bar, a block that is redrawn, and a group that ends when it is dropped.
+    let sink = Sink::new(Mode::Agent);
+    let (bar, live, group) = sink.run(|| (Progress::new(2, "Copy"), Live::new(), clikit::Tasks::new("Sync")));
+    std::thread::spawn(move || {
+        let mut bar = bar;
+        bar.inc();
+        bar.inc();
+        let mut live = live;
+        live.draw(|| clikit::kv(&[("lag", "3 ms")]));
+        group.add("phone", 1).fail("unplugged");
+    })
+    .join()
+    .unwrap();
+    let err = sink.finish().err;
+    let lines: Vec<&str> = err.lines().collect();
+    assert!(lines[0].starts_with("Copy: 2/2 "), "{err}");
+    assert_eq!(lines[1..3], ["lag: 3 ms", "error: phone: unplugged"], "{err}");
+    assert!(lines[3].starts_with("Sync: 0/1 "), "{err}");
+}
+
+#[test]
+fn a_sink_can_be_read_while_work_goes_on() {
+    let sink = Sink::new(Mode::Plain);
+    sink.run(|| clikit::info("one"));
+    assert_eq!(sink.take().err, "[INFO] one\n");
+    sink.run(|| clikit::info("two"));
+    assert_eq!(sink.take().err, "[INFO] two\n");
+    let handle = sink.handle();
+    assert_eq!(sink.finish(), clikit::Captured::default());
+    handle.enter(|| clikit::info("too late")); // dropped, and not printed on the terminal either
+
+    // Or every piece the moment it is printed.
+    let (pieces, reader) = std::sync::mpsc::channel();
+    let sink = Sink::new(Mode::Agent).on_write(move |stream, text| pieces.send((stream, text.to_string())).unwrap());
+    sink.run(|| {
+        clikit::warn("slow");
+        clikit::print("done\n");
+    });
+    assert_eq!(sink.finish(), clikit::Captured::default(), "nothing is kept beside the stream");
+    let got: Vec<(Stream, String)> = reader.try_iter().collect();
+    assert_eq!(got, [(Stream::Err, "warn: slow\n".to_string()), (Stream::Out, "done\n".to_string())]);
+}
+
+#[test]
+fn a_sink_takes_its_input_and_a_prompt_never_waits_for_a_terminal() {
+    let sink = Sink::new(Mode::Agent).stdin("staging\n");
+    let first = sink.run(|| clikit::select("Deploy to", &["staging", "production"], None));
+    let second = sink.run(|| clikit::select("Then", &["a", "b"], None));
+    assert_eq!(first.as_deref().ok(), Some("staging"));
+    assert!(second.is_err(), "the input ran out: no answer, and no waiting");
+}
+
+// ── styled spans ─────────────────────────────────────────────────────────────
+
+fn text_of(line: &[clikit::Span]) -> String {
+    line.iter().map(|span| span.text.as_str()).collect()
+}
+
+#[test]
+fn rich_output_as_styled_runs() {
+    let sink = Sink::new(Mode::Rich);
+    sink.run(|| {
+        clikit::ok("Built");
+        clikit::error("Broke");
+        clikit::warn("Careful");
+        clikit::info("Note");
+        clikit::hint("a tip");
+        clikit::table(&[["kind", "state"], ["depth", clikit::style("bold red", "lost").as_str()]]);
+    });
+    let printed = sink.finish();
+    let status = clikit::spans(&printed.err);
+    let roles: Vec<Option<Role>> = status.iter().map(|line| line[0].style.role()).collect();
+    assert_eq!(roles, [Some(Role::Ok), Some(Role::Error), Some(Role::Warning), Some(Role::Info), Some(Role::Muted)]);
+    assert_eq!(text_of(&status[0]), "✓ Built");
+    assert!(status[0][1].style.is_plain(), "only the symbol is coloured");
+    assert!(status[4][0].style.dim);
+
+    let table = clikit::spans(&printed.out);
+    assert_eq!(
+        table.iter().map(|line| text_of(line)).collect::<Vec<_>>(),
+        ["  kind   state", "  ─────  ─────", "  depth  lost"]
+    );
+    let lost = table[2].last().unwrap();
+    assert_eq!((lost.text.as_str(), lost.style.color, lost.style.bold), ("lost", Some(Color::Red), true));
+}
+
+#[test]
+fn a_screen_follows_what_is_redrawn_in_place() {
+    let sink = Sink::new(Mode::Rich);
+    let mut screen = Screen::new();
+    sink.run(|| {
+        let mut live = Live::new();
+        for rate in [30, 28] {
+            let rate = format!("{rate} /s");
+            live.draw(|| clikit::kv(&[("depth", rate.as_str()), ("lidar", "10 /s")]));
+            screen.feed(&sink.take().err);
+            assert_eq!(screen.text(), format!("  depth: {rate}\n  lidar: 10 /s\n"));
+        }
+        clikit::ok("saved"); // goes above the block
+        screen.feed(&sink.take().err);
+        assert_eq!(screen.text(), "✓ saved\n  depth: 28 /s\n  lidar: 10 /s\n");
+        live.draw(|| clikit::kv(&[("depth", "27 /s")])); // a shorter block leaves nothing behind
+        live.end();
+        clikit::ok("done");
+    });
+    screen.feed(&sink.finish().err);
+    assert_eq!(screen.text(), "✓ saved\n  depth: 27 /s\n✓ done\n");
+    let lines = screen.lines();
+    let key = lines[1].iter().find(|span| span.text.contains("depth")).unwrap();
+    assert_eq!(key.style.role(), Some(Role::Muted), "the key of a key-value is dimmed");
+    assert_eq!(lines[2][0].style.color, Some(Color::Green));
+}
+
+#[test]
+fn tasks_on_a_screen_end_as_one_line_each() {
+    let sink = Sink::new(Mode::Rich).width(60);
+    sink.run(|| {
+        let job = clikit::Tasks::new("Job");
+        let (first, second) = (job.add("first", 1), job.add("second", 1));
+        first.set(1, 2);
+        clikit::warn("above the bars");
+        first.done();
+        second.fail("no route");
+        job.finish();
+    });
+    let lines = clikit::spans(&sink.finish().err);
+    assert_eq!(lines.len(), 4);
+    assert_eq!(text_of(&lines[0]), "▲ above the bars");
+    assert!(text_of(&lines[1]).starts_with("✓ first "));
+    assert_eq!(text_of(&lines[2]), "✗ second  no route");
+    assert!(text_of(&lines[3]).starts_with("✗ Job (1/2, "));
+    assert_eq!(lines[2][0].style.role(), Some(Role::Error));
+}
+
+// ── a block that is redrawn in place ─────────────────────────────────────────
+
+#[test]
+fn a_live_block_for_a_log_comes_at_most_so_often() {
+    let run = capture(Mode::Plain, || {
+        let mut live = Live::new().every(std::time::Duration::from_millis(40));
+        live.draw(|| clikit::kv(&[("rate", "30")]));
+        live.draw(|| clikit::kv(&[("rate", "29")])); // too soon
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        live.draw(|| clikit::kv(&[("rate", "28")]));
+        live.draw(|| clikit::kv(&[("rate", "27")])); // too soon, but it is the last state
+    });
+    assert_eq!(run.err, "  rate: 30\n  rate: 28\n  rate: 27\n", "dropping the block ends it");
+    assert_eq!(run.out, "", "the block is status: it goes to standard error");
+}
+
+#[test]
+fn a_live_block_starts_anew_after_its_end() {
+    let run = capture(Mode::Agent, || {
+        let mut live = Live::new();
+        live.draw(|| clikit::kv(&[("a", "1"), ("b", "2")]));
+        live.end();
+        live.end(); // nothing is left to print
+        live.draw(|| clikit::kv(&[("a", "1")])); // the same line again, but in a new block
+        live.end();
+    });
+    assert_eq!(run.err, "a: 1\nb: 2\na: 1\n");
+}
+
+#[test]
+fn a_live_block_keeps_the_width_and_the_environment_around_it() {
+    let run = Session::new(Mode::Rich).width(24).env("NO_COLOR", "1").env("CLI_QUIET", "1").run(|| {
+        let mut live = Live::new();
+        live.draw(|| {
+            assert_eq!(clikit::width(), 24);
+            clikit::info("dropped: the run is quiet");
+            clikit::hr();
+        });
+    });
+    assert_eq!(run.err, format!("{}\x1b[K\n\x1b[J", "─".repeat(24)));
+}
+
+// ── sparklines and meters ────────────────────────────────────────────────────
+
+#[test]
+fn spark_and_meter_fit_in_a_cell() {
+    let run = Session::new(Mode::Rich).env("NO_COLOR", "1").run(|| {
+        let rates = [0.0, 12.0, 30.0, f64::NAN, f64::INFINITY, 30.0];
+        assert_eq!(clikit::spark(&rates, 0), "▁▄█  █");
+        assert_eq!(clikit::spark(&rates, 2), " █", "the last two: a gap and a value");
+        assert_eq!(clikit::spark(&[], 8), "");
+        assert_eq!(clikit::spark(&[-2.0, -1.0], 0), "▁▅", "below zero the scale ends at zero");
+        assert_eq!(clikit::meter(0.5, 1.0, 5), "███░░");
+        assert_eq!(clikit::meter(f64::NAN, 1.0, 3), "░░░");
+        assert_eq!(clikit::meter(1.0, 1.0, 0), "");
+        clikit::table(&[["kind", "last"], ["depth", clikit::spark(&rates, 0).as_str()], ["日本", "1"]]);
+    });
+    assert_eq!(run.out, "  kind   last\n  ─────  ──────\n  depth  ▁▄█  █\n  日本   1\n");
+    let coloured = capture(Mode::Rich, || {
+        let meter = clikit::style("yellow", clikit::meter(3.0, 4.0, 4));
+        assert_eq!(meter, "\x1b[33m███\x1b[2m░\x1b[0m\x1b[0m", "the colour around it is the colour of the bar");
+        clikit::kv(&[("lag", meter)]);
+    });
+    let line = &clikit::spans(&coloured.out)[0];
+    let bar = line.iter().find(|span| span.text == "███").expect("the filled part is one run");
+    assert_eq!((bar.style.color, bar.style.dim), (Some(Color::Yellow), false));
+    let rest = line.iter().find(|span| span.text == "░").unwrap();
+    assert_eq!((rest.style.color, rest.style.dim), (Some(Color::Yellow), true));
+}
+
+// ── help pages from plain data ───────────────────────────────────────────────
+
+fn git() -> Help {
+    Help::new("git")
+        .about("Version control")
+        .option(Opt::new("-C <path>", "Run as if started there"))
+        .option(Opt::new("--version", "Show the version").local())
+        .command(Cmd::new("status", "Show what changed").option(Opt::new("-s, --short", "One line per file")))
+        .command(
+            Cmd::new("remote", "Other copies of the repository")
+                .command(Cmd::new("add", "Add one").args("<name> <url>").option(Opt::new("-f", "Fetch it at once")))
+                .command(Cmd::new("remove", "Forget one").args("<name>").example("git remote remove origin")),
+        )
+}
+
+#[test]
+fn help_for_commands_inside_commands() {
+    let page = git();
+    let agent = |work: &dyn Fn() -> i32| {
+        let mut status = 0;
+        let run = capture(Mode::Agent, || status = work());
+        (status, run.out, run.err)
+    };
+    let (_, out, _) = agent(&|| page.print_for(&[]));
+    assert_eq!(
+        out,
+        "git - Version control\nusage: git <command> [args]\ncommands:\n  status  Show what changed\n    \
+         -s, --short  One line per file\n  remote  Other copies of the repository\n  remote add <name> <url>  Add one\n    \
+         -f  Fetch it at once\n  remote remove <name>  Forget one\noptions:\n  -C <path>  Run as if started there\n  \
+         --version  Show the version\n"
+    );
+    assert_eq!(out, page.agent());
+    let (status, out, _) = agent(&|| page.print_for(&["remote", "remove"]));
+    assert_eq!(status, 0);
+    assert_eq!(
+        out,
+        "git remote remove <name>  Forget one\n  -C <path>  Run as if started there\n  e.g. git remote remove origin\n",
+        "an option of the program alone (--version) is not listed with a command"
+    );
+    let (status, out, err) = agent(&|| page.print_for(&["remote", "rename"]));
+    assert_eq!((status, out.as_str()), (2, ""));
+    assert_eq!(err, "error: unknown command 'rename'; commands: add remove\n");
+    assert_eq!(agent(&|| page.unknown("stat")).2, "error: unknown command 'stat'; commands: status remote\n");
+    assert_eq!(page.agent_for(&["nope"]), None);
+
+    let people = capture(Mode::Plain, || {
+        assert_eq!(page.print_for(&["remote"]), 0);
+        assert_eq!(page.unknown("stat"), 2);
+    });
+    assert_eq!(
+        people.out,
+        "git remote - Other copies of the repository\n\nUSAGE\n  git remote [options] <command>\n\nOPTIONS\n  \
+         -C <path>  Run as if started there\n\nCOMMANDS\n  add     Add one\n  remove  Forget one\n"
+    );
+    assert_eq!(
+        people.err,
+        "[ERROR] unknown command 'stat'. Did you mean 'status'?\nRun 'git help' to see every command.\n"
+    );
+}
+
+#[test]
+fn help_without_commands_and_what_tab_completes() {
+    let page = Help::new("wc").version("2.0").args("<file>...").option(Opt::new("-l, --lines", "Count lines"));
+    assert_eq!(page.agent(), "wc 2.0\nusage: wc <file>...\noptions:\n  -l, --lines  Count lines\n");
+    let people = capture(Mode::Plain, || page.print());
+    assert_eq!(people.out, "wc 2.0\n\nUSAGE\n  wc [options] <file>...\n\nOPTIONS\n  -l, --lines  Count lines\n");
+
+    let page = git();
+    assert_eq!(page.complete("st"), ["status", "remote", "help", "exit"], "the editor keeps those that fit");
+    assert_eq!(page.complete("help "), ["status", "remote"]);
+    assert_eq!(page.complete("remote "), ["add", "remove"]);
+    assert_eq!(page.complete("remote add -"), ["-f", "-C", "--help"]);
+    assert_eq!(page.complete("status -"), ["--short", "-C", "--help"]);
+    assert_eq!(page.complete("status file "), Vec::<String>::new());
+    assert_eq!(page.complete("-"), ["-C", "--version", "--help"], "before a command: the program's own options");
+
+    // With the line editor, that is a prompt for a program that parses its own commands.
+    let run = Session::new(Mode::Rich).env("CLI_INTERACTIVE", "1").stdin("rem\t ad\t\r").run(|| {
+        let words = |before: &str| page.complete(before).into_iter().map(clikit::Candidate::from).collect::<Vec<_>>();
+        let mut editor = clikit::Editor::new().completer(words);
+        assert_eq!(editor.read("git> "), clikit::Read::Line("remote  add ".to_string()));
+    });
+    assert!(run.err.contains("remote  add"), "{}", run.err);
+    assert_eq!(page.complete("remote   add -"), ["-f", "-C", "--help"], "more than one space between words");
+}
+
+// ── spans on a timeline, and coloured cells ──────────────────────────────────
+
+#[test]
+fn timeline_spans_through_the_builder() {
+    let rows = [
+        vec!["2026-03-14 09:00", "pass", "first", "", "2026-03-14 09:40"],
+        vec!["2026-03-14 10:00", "pass", "second", "", "..."],
+    ];
+    let run = Session::new(Mode::Plain).width(50).run(|| {
+        clikit::Timeline::new().now("2026-03-14 11:00").print(&rows);
+        clikit::Timeline::new().vertical(true).print(&rows);
+    });
+    assert_eq!(
+        run.out,
+        "        2026-03-14 09:00     10:00\n  pass  [=============]      [===================>\n  \
+         *  2026-03-14 09:00 - 2026-03-14 09:40  pass  first\n  *  2026-03-14 10:00 - ...               pass  second\n"
+    );
+    // A status colour in a label keeps the columns straight.
+    let run = Session::new(Mode::Rich).run(|| {
+        let lost = clikit::style("red", "lost");
+        clikit::Timeline::new().vertical(true).print(&[["1", "tracking", lost.as_str()], ["2", "tracking", "found"]]);
+    });
+    let lines = clikit::spans(&run.out);
+    assert_eq!(text_of(&lines[0]), "  ●  1  tracking  lost");
+    assert_eq!(lines[0].last().unwrap().style.color, Some(Color::Red));
+}

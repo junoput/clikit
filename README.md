@@ -49,12 +49,27 @@ The stages of a job one after the other (the animation at the top of this page),
 by side. Each task can show sizes, its speed and the time left, or only a percentage and a
 note; it can fail or be skipped; weights say how much of the total each one is.
 
+### A block that is redrawn in place
+
+![A table of two streams with sparklines, a buffer meter and a clock, updating in place under a warning](docs/img/live.svg)
+
+Any content, drawn again where it stands: a table of live figures, a few key-values, a timeline
+that grows. Status lines go above it. A log gets the block now and then instead of every
+drawing, and an agent only the rows that changed.
+
 ### Tables
 
 ![A table with right-aligned numbers, and one whose long names are cut while the id column stays whole](docs/img/table.svg)
 
 Columns align themselves, numbers to the right. Cells may be coloured, emoji and CJK text keep
 the columns straight, and when the terminal is too narrow a column you name is never cut.
+
+### Sparklines and meters
+
+![A table whose cells hold a sparkline of recent values and a coloured meter of a buffer](docs/img/spark.svg)
+
+How a figure went lately, and how full something is, each small enough for a table cell. The
+meter takes the colour you give it. An agent gets the numbers: `29 (6..30)`, `3.2/8`.
 
 ### Headers, lists, key-values, boxes
 
@@ -68,6 +83,11 @@ The small pieces most output is made of.
 
 Events on tracks: along an axis that fits the terminal, or one row per event, as long as it
 needs to be. A track is anything: a device, a branch, a photo album.
+
+![Builds as bars with gaps between them, deploys as dots, an incident as a bar hanging from a deploy](docs/img/spans.svg)
+
+A row with an end is a span: something that lasted. A track of spans shows the gaps between
+them, and a span that is still open runs up to now.
 
 ### Trees
 
@@ -95,7 +115,7 @@ a line of standard input.
 ![The help page of a small todo program](docs/img/help.svg)
 
 Declare commands and options; parsing, help pages and error messages follow. In Rust the same
-comes on top of clap.
+comes on top of clap, or from plain data for a program that parses its own commands.
 
 ### Interactive prompt
 
@@ -111,6 +131,15 @@ drop a line.
 For a program that is a shell itself (Rust): completion from your program with a list of what
 each candidate is, names with spaces quoted for you, history kept in a file, Ctrl-R, long lines.
 
+### Output into a buffer, and as styled runs
+
+![What a sink holds, shown in a box, and the same output as a table of runs with their style and role](docs/img/embed.svg)
+
+For a program with a window of its own (Rust): print into a sink instead of the terminal, in
+the mode and at the width you ask for, from any thread. Read it back as text with escape codes,
+or as runs of text with a style and a role (ok, error, warning, muted), with what was redrawn in
+place already resolved.
+
 ### And the small things
 
 Durations (`3m 07s`), sizes (`27.9 GB`), stopwatches, the terminal's width, whether colours are on.
@@ -123,7 +152,7 @@ Durations (`3m 07s`), sizes (`27.9 GB`), stopwatches, the terminal's width, whet
 | Rust (1.75+) | [`rust/`](rust/README.md) | programs, with or without clap | a git dependency on this repository |
 
 Both print the same bytes for the same call. [`SPEC.md`](SPEC.md) is the contract, and
-[`conformance/cases.txt`](conformance/cases.txt) holds 432 cases that both test suites run.
+[`conformance/cases.txt`](conformance/cases.txt) holds 493 cases that both test suites run.
 
 ## Try it
 

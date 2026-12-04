@@ -375,3 +375,92 @@ pub fn style(styles: &str, text: impl Display) -> String {
     }
     format!("{seq}{text}{RESET}")
 }
+
+/// A number in thousandths: rounded to three decimals, at most a million million either way.
+/// `None` for what is not a number.
+fn thousandths(value: f64) -> Option<i64> {
+    if !value.is_finite() {
+        return None;
+    }
+    Some((value.clamp(-1e12, 1e12) * 1000.0).round() as i64)
+}
+
+/// Thousandths as text, with as many decimals as it takes and three at most: `30`, `0.5`, `-1.25`.
+fn number(thousandths: i64) -> String {
+    let (sign, n) = (if thousandths < 0 { "-" } else { "" }, thousandths.unsigned_abs());
+    let decimals = format!("{:03}", n % 1000);
+    let decimals = decimals.trim_end_matches('0');
+    if decimals.is_empty() {
+        format!("{sign}{}", n / 1000)
+    } else {
+        format!("{sign}{}.{decimals}", n / 1000)
+    }
+}
+
+/// A sparkline: one character per value, as high as the value is. For a table cell or a
+/// key-value: the last minute of a rate, say.
+///
+/// At most `width` values are shown, the last ones; 0 shows them all. The scale runs from the
+/// smallest value to the largest and always includes 0, so a steady rate is a level line and
+/// not noise. A value that is not a number (`f64::NAN`) is a gap. An agent gets the numbers
+/// instead: the last value and the range, `30 (0..31)`.
+///
+/// ```
+/// let rates = [0.0, 12.0, 30.0, 31.0, 29.5, f64::NAN, 30.0];
+/// clikit::table(&[["kind", "rate", "last 7 s"], ["depth", "30 /s", clikit::spark(&rates, 60).as_str()]]);
+/// ```
+pub fn spark(values: &[f64], width: usize) -> String {
+    let t = ctx::theme_out();
+    let shown = if width > 0 && values.len() > width { &values[values.len() - width..] } else { values };
+    let points: Vec<Option<i64>> = shown.iter().map(|value| thousandths(*value)).collect();
+    let numbers = || points.iter().flatten().copied();
+    let (Some(low), Some(high), Some(last)) = (numbers().min(), numbers().max(), numbers().last()) else {
+        return if t.mode == Mode::Agent { String::new() } else { " ".repeat(points.len()) };
+    };
+    if t.mode == Mode::Agent {
+        return if low == high {
+            number(last)
+        } else {
+            format!("{} ({}..{})", number(last), number(low), number(high))
+        };
+    }
+    let levels: Vec<char> = t.g("▁▂▃▄▅▆▇█", "_.-=#").chars().collect();
+    let (low, high) = (low.min(0), high.max(0));
+    let top = levels.len() as i64 - 1;
+    points
+        .iter()
+        .map(|point| match point {
+            // The level nearest to the value, halves rounded up.
+            Some(value) if high > low => levels[(((value - low) * top * 2 + high - low) / (2 * (high - low))) as usize],
+            Some(_) => levels[0],
+            None => ' ',
+        })
+        .collect()
+}
+
+/// A meter: a level against a limit, as a bar `width` characters long. For a table cell or a
+/// key-value: a disk that fills up, a queue, a lag.
+///
+/// The bar is in the colour of the text around it, so [`style`] can colour it; the part that
+/// is not filled is dimmed. An agent gets the two numbers instead: `3.2/8`.
+///
+/// ```
+/// let disk = format!("{} 3.2 of 8 GB", clikit::meter(3.2, 8.0, 10));
+/// clikit::kv(&[("disk", disk.as_str()), ("lag", clikit::style("yellow", clikit::meter(180.0, 200.0, 10)).as_str())]);
+/// ```
+pub fn meter(value: f64, max: f64, width: usize) -> String {
+    let t = ctx::theme_out();
+    let (level, limit) = (thousandths(value).unwrap_or(0), thousandths(max).unwrap_or(0));
+    if t.mode == Mode::Agent {
+        return format!("{}/{}", number(level), number(limit));
+    }
+    let width = width.min(1000) as i64;
+    // The cells that are filled: the nearest number, halves rounded up.
+    let filled = if limit > 0 { (level.clamp(0, limit) * width * 2 + limit) / (2 * limit) } else { 0 };
+    let (filled, rest) = (filled as usize, (width - filled) as usize);
+    let mut bar = t.g("█", "#").repeat(filled);
+    if rest > 0 {
+        bar.push_str(&format!("{}{}{}", t.c(DIM), t.g("░", "-").repeat(rest), t.c(RESET)));
+    }
+    bar
+}

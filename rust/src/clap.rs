@@ -6,6 +6,7 @@
 //! - [`parse`]: `--agent`, `--plain` and `--no-color` anywhere on the command line; in agent
 //!   mode, help is one compact page and errors are one line.
 //! - [`agent_help`]: that compact page, for any `clap::Command`.
+//! - [`page`]: the application as plain data ([`Help`]), which that page is printed from.
 //! - [`interactive`]: a prompt that runs the application's commands until `exit`.
 //!
 //! ```no_run
@@ -31,6 +32,7 @@ use ::clap::{Arg, Command, Parser};
 
 use crate::ctx::{self, Mode, CYAN, RESET};
 use crate::edit::{Candidate, Completion, Editor, Read};
+use crate::help::{Cmd, Help, Opt};
 use crate::msg::{msg, Level};
 
 /// Parse the process's arguments, or print help or an error and exit.
@@ -153,13 +155,16 @@ fn synopsis(command: &Command) -> String {
     parts.join(" ")
 }
 
-/// `  -p, --priority <n>  What it does (default: 2)` lines for a command's options.
-fn option_lines(command: &Command, indent: &str, global: bool) -> String {
-    let mut text = String::new();
+/// A command's options as data. `global`: the ones that go with every command inside it.
+fn options(command: &Command, global: bool, skip: &[String]) -> Vec<Opt> {
+    let mut found = Vec::new();
     for arg in command.get_arguments() {
         let id = arg.get_id().as_str();
         if arg.is_positional() || arg.is_hide_set() || id == "help" || id == "version" || arg.is_global_set() != global
         {
+            continue;
+        }
+        if skip.iter().any(|known| known == id) {
             continue;
         }
         let mut flags = match (arg.get_short(), arg.get_long()) {
@@ -172,29 +177,62 @@ fn option_lines(command: &Command, indent: &str, global: bool) -> String {
         if takes_value {
             flags.push_str(&format!(" <{}>", value_name(arg)));
         }
-        let mut help = arg.get_help().map(|h| h.to_string()).unwrap_or_default();
+        let mut option = Opt::new(flags, arg.get_help().map(|h| h.to_string()).unwrap_or_default());
         let defaults: Vec<String> = arg.get_default_values().iter().map(|v| v.to_string_lossy().into_owned()).collect();
         if takes_value && !defaults.is_empty() {
-            help.push_str(&format!(" (default: {})", defaults.join(", ")));
+            option = option.default_value(defaults.join(", "));
         }
-        text.push_str(&format!("{indent}{flags}  {help}\n"));
+        found.push(option);
     }
-    text
+    found
 }
 
-/// One line per subcommand, each followed by its options; nested subcommands are flattened.
-fn command_lines(command: &Command, prefix: &str, indent: &str) -> String {
-    let mut text = String::new();
-    for sub in visible_subcommands(command) {
-        let name = format!("{prefix}{}", sub.get_name());
-        let args = synopsis(sub);
-        let about = sub.get_about().map(|a| a.to_string()).unwrap_or_default();
-        let args = if args.is_empty() { String::new() } else { format!(" {args}") };
-        text.push_str(&format!("{indent}{name}{args}  {about}\n"));
-        text.push_str(&option_lines(sub, &format!("{indent}  "), false));
-        text.push_str(&command_lines(sub, &format!("{name} "), indent));
+/// The commands inside `command` as data, and the commands inside those.
+fn commands(command: &Command, everywhere: &[String]) -> Vec<Cmd> {
+    visible_subcommands(command)
+        .map(|sub| Cmd {
+            name: sub.get_name().to_string(),
+            args: synopsis(sub),
+            about: sub.get_about().map(|a| a.to_string()).unwrap_or_default(),
+            // Its own options, then the ones it shares with the commands inside it. Those of
+            // the whole program are listed once, on the page.
+            options: options(sub, false, &[]).into_iter().chain(options(sub, true, everywhere)).collect(),
+            examples: Vec::new(),
+            commands: commands(sub, everywhere),
+        })
+        .collect()
+}
+
+/// A clap application as plain data: what [`Help`] prints pages from. This is how
+/// [`agent_help`] gets its page, and a place to start for a page of your own.
+///
+/// ```
+/// use clap::{CommandFactory, Parser};
+///
+/// #[derive(Parser)]
+/// #[command(name = "todo", about = "A tiny todo list")]
+/// enum Todo {
+///     /// Add a task
+///     Add { text: String },
+/// }
+///
+/// let page = clikit::clap::page(&Todo::command());
+/// assert_eq!(page.commands[0].name, "add");
+/// assert_eq!(page.commands[0].args, "<TEXT>");
+/// ```
+pub fn page(command: &Command) -> Help {
+    let mut root = command.clone();
+    root.build();
+    let everywhere: Vec<String> =
+        root.get_arguments().filter(|arg| arg.is_global_set()).map(|arg| arg.get_id().as_str().to_string()).collect();
+    Help {
+        name: root.get_name().to_string(),
+        version: root.get_version().map(|v| v.to_string()).unwrap_or_default(),
+        about: root.get_about().map(|a| a.to_string()).unwrap_or_default(),
+        args: synopsis(&root),
+        commands: commands(&root, &everywhere),
+        options: (options(&root, false, &[]).into_iter().map(Opt::local)).chain(options(&root, true, &[])).collect(),
     }
-    text
 }
 
 /// The whole reference for an application in a few lines: every command with its arguments
@@ -209,48 +247,13 @@ fn command_lines(command: &Command, prefix: &str, indent: &str) -> String {
 ///   list  Show the tasks
 /// ```
 pub fn agent_help(command: &Command) -> String {
-    agent_help_at(command, &[])
+    page(command).agent()
 }
 
 fn agent_help_at(command: &Command, path: &[String]) -> String {
-    let mut root = command.clone();
-    root.build();
-    let app = root.get_name().to_string();
-    let mut target = &root;
-    for name in path {
-        match target.find_subcommand(name) {
-            Some(next) => target = next,
-            None => break,
-        }
-    }
-    let about = target.get_about().map(|a| a.to_string()).unwrap_or_default();
-    let args = synopsis(target);
-    let args = if args.is_empty() { String::new() } else { format!(" {args}") };
-    let has_commands = visible_subcommands(target).next().is_some();
-    let mut text = String::new();
-
-    if path.is_empty() {
-        let version = root.get_version().map(|v| format!(" {v}")).unwrap_or_default();
-        let about = if about.is_empty() { String::new() } else { format!(" - {about}") };
-        text.push_str(&format!("{app}{version}{about}\n"));
-        if has_commands {
-            text.push_str(&format!("usage: {app} <command> [args]\ncommands:\n"));
-            text.push_str(&command_lines(target, "", "  "));
-        } else if !args.is_empty() {
-            text.push_str(&format!("usage: {app}{args}\n"));
-        }
-        let options = format!("{}{}", option_lines(target, "  ", false), option_lines(target, "  ", true));
-        if !options.is_empty() {
-            text.push_str("options:\n");
-            text.push_str(&options);
-        }
-    } else {
-        text.push_str(&format!("{app} {}{args}  {about}\n", path.join(" ")));
-        text.push_str(&option_lines(target, "  ", false));
-        text.push_str(&option_lines(target, "  ", true));
-        text.push_str(&command_lines(target, &format!("{} ", path.join(" ")), "  "));
-    }
-    text
+    let page = page(command);
+    let path: Vec<&str> = path.iter().map(String::as_str).collect();
+    page.agent_for(&path).unwrap_or_else(|| page.agent())
 }
 
 /// What could come next on a command line: a command first, then that command's options.
