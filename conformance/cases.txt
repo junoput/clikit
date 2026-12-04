@@ -4693,6 +4693,14 @@ $ tree "\e[32mnew.txt\e[0m|added" "an-older-file.txt|kept"
 |\e[32mnew.txt\e[0m            added
 |an-older-file.txt  kept
 
+[rich] tree: a coloured name that is the longest
+% NO_COLOR=1
+$ tree "\e[32ma-new-and-long-name.txt\e[0m|added" "old.txt|kept" "dir/\e[1mbold\e[0m|inside"
+|\e[32ma-new-and-long-name.txt\e[0m  added
+|old.txt                  kept
+|dir/
+|╰── \e[1mbold\e[0m                 inside
+
 [agent] help: the whole reference in one page
 $ app todo "A tiny todo list" 1.0.0
 $ opt "-v, --verbose" "Say more"
