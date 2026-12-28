@@ -377,7 +377,15 @@ fn main() {
 - `--agent`, `--plain` and `--no-color` work anywhere on the command line. They are removed
   before clap sees the arguments, so an application cannot use those three names itself.
 - In agent mode, `--help` prints every command and option in one compact page (`agent_help`),
-  and an error is one line, for example `error: unknown command 'lst'; commands: add list`.
+  and an error is one line that says what to change, because an agent has to put its command
+  line right by itself:
+
+  ```
+  error: unknown command 'lst'; commands: add list
+  error: missing --text <TEXT>, <LABEL>; usage: notes tag --text <TEXT> <LABEL>
+  error: invalid value 'nope' for '--by <BY>'; one of: date, name, size
+  error: unexpected argument '--revers' found; did you mean '--reverse'?
+  ```
 - `clikit::clap::interactive::<Todo>(run)` is a prompt that runs the application's commands until
   `exit`. Tab and Shift-Tab step through the commands, and after a command through its options
   or the commands inside it; up and down recall earlier lines; an empty line opens a menu of the

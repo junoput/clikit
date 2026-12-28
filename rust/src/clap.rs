@@ -4,7 +4,7 @@
 //! agent needs and what the shell implementation gives for free:
 //!
 //! - [`parse`]: `--agent`, `--plain` and `--no-color` anywhere on the command line; in agent
-//!   mode, help is one compact page and errors are one line.
+//!   mode, help is one compact page and an error is one line that says what to change.
 //! - [`agent_help`]: that compact page, for any `clap::Command`.
 //! - [`page`]: the application as plain data ([`Help`]), which that page is printed from.
 //! - [`interactive`]: a prompt that runs the application's commands until `exit`.
@@ -27,7 +27,7 @@
 //! }
 //! ```
 
-use ::clap::error::{ContextKind, ErrorKind};
+use ::clap::error::{ContextKind, ContextValue, ErrorKind};
 use ::clap::{Arg, Command, Parser};
 
 use crate::ctx::{self, Mode, CYAN, RESET};
@@ -81,13 +81,42 @@ pub fn try_parse_from<T: Parser>(args: impl IntoIterator<Item = impl Into<String
             msg(Level::Error, &format!("unknown command '{wrong}'; commands: {}", names.join(" ")));
             Err(2)
         }
-        _ => {
-            // clap's first line says what is wrong; the usage and tips that follow are for people.
-            let text = error.render().to_string();
-            let first = text.lines().next().unwrap_or("invalid arguments");
-            msg(Level::Error, first.strip_prefix("error: ").unwrap_or(first));
+        kind => {
+            msg(Level::Error, &agent_error(kind, &error));
             Err(2)
         }
+    }
+}
+
+/// A usage error as the one line an agent gets. clap's first line says what is wrong, and the
+/// usage and tips that follow are for people. But sometimes what it takes to put the command
+/// line right is on the lines that follow: which arguments are missing, which values an option
+/// takes, which option was meant. That is brought up into the one line.
+fn agent_error(kind: ErrorKind, error: &::clap::Error) -> String {
+    let text = error.render().to_string();
+    let first = text.lines().next().unwrap_or("invalid arguments");
+    let first = first.strip_prefix("error: ").unwrap_or(first);
+    let known = |kind| match error.get(kind) {
+        Some(ContextValue::String(one)) => vec![one.clone()],
+        Some(ContextValue::Strings(several)) => several.clone(),
+        Some(ContextValue::StyledStr(styled)) => vec![styled.to_string()],
+        _ => Vec::new(),
+    };
+    match kind {
+        // The first line only announces a list: name the arguments, and show where they go.
+        ErrorKind::MissingRequiredArgument if !known(ContextKind::InvalidArg).is_empty() => {
+            let usage = known(ContextKind::Usage).concat();
+            let usage: Vec<&str> = usage.trim_start_matches("Usage:").split_whitespace().collect();
+            let usage = if usage.is_empty() { String::new() } else { format!("; usage: {}", usage.join(" ")) };
+            format!("missing {}{usage}", known(ContextKind::InvalidArg).join(", "))
+        }
+        ErrorKind::InvalidValue if !known(ContextKind::ValidValue).is_empty() => {
+            format!("{first}; one of: {}", known(ContextKind::ValidValue).join(", "))
+        }
+        ErrorKind::UnknownArgument if !known(ContextKind::SuggestedArg).is_empty() => {
+            format!("{first}; did you mean '{}'?", known(ContextKind::SuggestedArg).concat())
+        }
+        _ => first.to_string(),
     }
 }
 

@@ -96,8 +96,94 @@ fn agent_errors_are_one_line() {
 
     let (result, _, err) = run(Mode::Agent, &["todo", "add"]);
     assert_eq!(result, Err(2));
-    assert_eq!(err.lines().count(), 1, "{err}");
-    assert!(err.starts_with("error: "), "{err}");
+    assert_eq!(err, "error: missing <text>; usage: todo add <text>\n");
+}
+
+/// A program whose command lines can go wrong in the ways an agent has to put right by itself.
+#[derive(Parser, Debug, PartialEq)]
+#[command(name = "notes")]
+enum Notes {
+    /// Give a label to the notes that hold a text
+    Tag {
+        #[arg(long)]
+        text: String,
+        label: String,
+    },
+    /// Show the notes
+    List {
+        #[arg(long, value_enum, default_value = "date")]
+        by: By,
+        #[arg(long)]
+        reverse: bool,
+        #[arg(long)]
+        limit: Option<u8>,
+    },
+}
+
+#[derive(clap::ValueEnum, Clone, Debug, PartialEq)]
+enum By {
+    Date,
+    Name,
+    Size,
+}
+
+/// What an agent gets on standard error for a command line of `notes` that cannot be run.
+fn refused(args: &[&str]) -> String {
+    let mut result = Ok(());
+    let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+    let captured = Session::new(Mode::Agent).run(|| result = clikit::clap::try_parse_from::<Notes>(args).map(|_| ()));
+    assert_eq!((result, captured.out.as_str()), (Err(2), ""));
+    captured.err
+}
+
+#[test]
+fn agent_errors_name_the_arguments_that_are_missing() {
+    // clap's first line for these is "the following required arguments were not provided:".
+    assert_eq!(
+        refused(&["notes", "tag"]),
+        "error: missing --text <TEXT>, <LABEL>; usage: notes tag --text <TEXT> <LABEL>\n"
+    );
+    assert_eq!(
+        refused(&["notes", "tag", "urgent"]),
+        "error: missing --text <TEXT>; usage: notes tag --text <TEXT> <LABEL>\n"
+    );
+}
+
+#[test]
+fn agent_errors_name_the_values_an_option_takes() {
+    assert_eq!(
+        refused(&["notes", "list", "--by", "nope"]),
+        "error: invalid value 'nope' for '--by <BY>'; one of: date, name, size\n"
+    );
+    assert_eq!(
+        refused(&["notes", "list", "--by="]),
+        "error: a value is required for '--by <BY>' but none was supplied; one of: date, name, size\n"
+    );
+    // A value that is wrong for another reason has the reason on clap's first line already.
+    let err = refused(&["notes", "list", "--limit", "many"]);
+    assert!(err.starts_with("error: invalid value 'many' for '--limit <LIMIT>': "), "{err}");
+    assert_eq!((err.lines().count(), err.contains("one of")), (1, false), "{err}");
+}
+
+#[test]
+fn agent_errors_name_the_option_that_was_meant() {
+    assert_eq!(
+        refused(&["notes", "list", "--revers"]),
+        "error: unexpected argument '--revers' found; did you mean '--reverse'?\n"
+    );
+    assert_eq!(refused(&["notes", "list", "--nope"]), "error: unexpected argument '--nope' found\n");
+}
+
+#[test]
+fn the_interactive_prompt_gives_an_agent_the_same_errors() {
+    let captured = Session::new(Mode::Agent).stdin("tag urgent\nlist --by nope\n").run(|| {
+        clikit::clap::interactive::<Notes>(|_| panic!("neither line can be run"));
+    });
+    assert_eq!(
+        captured.err,
+        "error: missing --text <TEXT>; usage: notes tag --text <TEXT> <LABEL>\n\
+         error: invalid value 'nope' for '--by <BY>'; one of: date, name, size\n"
+    );
 }
 
 #[test]

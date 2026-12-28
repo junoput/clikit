@@ -585,6 +585,18 @@ Help for one command is `todo add <text>  Add a task` followed by its options, t
 go with every command, then its examples as `e.g. EXAMPLE`, all indented by two spaces. An
 unknown command gives `error: unknown command 'lst'; commands: add list` and status 2.
 
+Any other command line that cannot be run gives an agent one line on standard error, and status
+2. How a command line is parsed belongs to each implementation, and so do the words of that
+line. But it is all an agent gets, so it holds what it takes to put the command line right:
+the arguments that are missing and where they go, the values an option takes, the option that
+was meant. With clap:
+
+```
+error: missing --text <TEXT>, <LABEL>; usage: notes tag --text <TEXT> <LABEL>
+error: invalid value 'nope' for '--by <BY>'; one of: date, name, size
+error: unexpected argument '--revers' found; did you mean '--reverse'?
+```
+
 People get a page with headings, in bold in rich mode, and the left column of each list in cyan
 and padded to its longest entry:
 
@@ -655,7 +667,8 @@ are the two that exist.
 add a case, write its `[mode] name`, `%`, `$` and `<` lines, run it, and read the diff: it records
 what the reference does, right or wrong.
 
-What the cases do not cover: animation frames, `die` and `require` (they exit), wizards and the
-interactive prompt (each implementation tests its own), and real terminals.
+What the cases do not cover: animation frames, `die` and `require` (they exit), wizards, the
+interactive prompt and the errors of a command line that cannot be parsed (each implementation
+tests its own), and real terminals.
 `conformance/terminal.py` covers one thing there: it starts every key-driven prompt in a
 pseudo-terminal, presses Ctrl-C, and checks that the terminal is left the way it was found.
