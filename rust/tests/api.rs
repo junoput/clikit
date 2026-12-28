@@ -204,6 +204,38 @@ fn editor_completes_with_descriptions_and_keeps_its_history() {
     std::fs::remove_file(&file).unwrap();
 }
 
+#[test]
+fn editor_leaves_out_of_its_history_what_the_program_says() {
+    use clikit::{Editor, Read};
+    let file = std::env::temp_dir().join(format!("clikit-history-filter-{}", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let no_token = |line: &str| !line.contains("--token");
+    // A line; one with a secret; Up and Enter; Ctrl-R, a search for the secret and Enter; a line.
+    let keys = "list\nlogin --token s3cret\n\x1b[A\n\x12s3c\nexit\n";
+    Session::new(Mode::Rich).env("CLI_INTERACTIVE", "1").env("NO_COLOR", "1").stdin(keys).run(|| {
+        let mut editor = Editor::new().history_file(&file).history_filter(no_token);
+        assert_eq!(editor.read("> "), Read::Line("list".into()));
+        assert_eq!(editor.read("> "), Read::Line("login --token s3cret".into()), "the line is read all the same");
+        assert_eq!(editor.read("> "), Read::Line("list".into()), "Up: the line before the one that was left out");
+        assert_eq!(editor.read("> "), Read::Line("exit".into()), "the search found nothing to run");
+        editor.remember("login --token again");
+        assert_eq!(editor.history(), ["list", "exit"]);
+    });
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "list\nexit\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode & 0o077, 0, "a new history file is for its owner alone, and this one is {mode:o}");
+    }
+    // A file from an earlier run may hold such a line. It is not read back in, whichever is
+    // named first, the file or the filter.
+    std::fs::write(&file, "list\nlogin --token old\nexit\n").unwrap();
+    assert_eq!(Editor::new().history_file(&file).history_filter(no_token).history(), ["list", "exit"]);
+    assert_eq!(Editor::new().history_filter(no_token).history_file(&file).history(), ["list", "exit"]);
+    std::fs::remove_file(&file).unwrap();
+}
+
 /// Type `keys` at an [`clikit::Editor`] with this completer and give back the lines it read.
 fn typed_lines(columns: &str, keys: &str, complete: impl Fn(&str) -> clikit::Completion) -> (Vec<String>, String) {
     use clikit::{Editor, Read};

@@ -40,7 +40,7 @@ _CLI_KEY_INT='' _CLI_GOT_INT='' _CLI_INT_TEXT='' _CLI_SPLIT='' _CLI_MODE_OUT=pla
 _CLI_W='' _CLI_W_AT='' _CLI_LIVE_CLEAR='' _CLI_LIVE_TEXT='' _CLI_K_AT=0
 _CLI_L_ON='' _CLI_L_LAST='' _CLI_L_SHOWN='' _CLI_L_AT='' _CLI_L_DRAWN=0
 _CLI_K_T0='' _CLI_K_TITLE='' _CLI_K_N=0 _CLI_K_DRAWN=0 _CLI_K_FRAME=0 _CLI_K_Q=0 _CLI_K_DONE=0 _CLI_K_FAILED=0
-_CLI_HIST='' _CLI_HIST_N=0 _CLI_EDIT_LIST='' _CLI_STTY='' _CLI_TRAP='' _CLI_UNREAD=''
+_CLI_HIST='' _CLI_HIST_N=0 _CLI_HIST_KEEP='' _CLI_EDIT_LIST='' _CLI_STTY='' _CLI_TRAP='' _CLI_UNREAD=''
 _CLI_F_N=0 _CLI_F_TOP=0 _CLI_F_FS=0 _CLI_F_DOT=0 _CLI_F_DIRS=0 _CLI_V_N=0
 _CLI_ESC_WAIT=1
 if [ -n "${ZSH_VERSION:-}" ]; then
@@ -2935,6 +2935,13 @@ cli_run() {  # cli_run "$@"   parse the command line and run the matching comman
 
 _cli_ps() { _CLI_R="$CLI_CYAN$_CLI_APP$CLI_RESET> "; }  # the prompt of cli_interactive
 
+cli_history_filter() {  # cli_history_filter [FUNCTION]   FUNCTION LINE says which lines cli_interactive may remember
+  # FUNCTION gets a line as it was typed; with a status other than 0 the line is left out of the
+  # history, so that up and down never bring it back: a line that holds a password, say. The
+  # line is still run. Without FUNCTION every line is remembered again.
+  _CLI_HIST_KEEP=${1:-}
+}
+
 cli_interactive() {  # cli_interactive   a prompt that runs the app's commands until "exit"
   # Tab and Shift-Tab step through the commands, and after a command through its options.
   local line='' words='' w='' rc=0 ps='' name fn desc width=0
@@ -2947,7 +2954,11 @@ cli_interactive() {  # cli_interactive   a prompt that runs the app's commands u
       _CLI_KEY_INT=1; _cli_edit "$ps" line || { _CLI_KEY_INT=''; break; }
       _CLI_KEY_INT=''
       line=$_CLI_R
-      case $line in *[![:space:]]*) _CLI_HIST="$_CLI_HIST$line$_CLI_NL"; _CLI_HIST_N=$((_CLI_HIST_N + 1));; esac
+      case $line in *[![:space:]]*)
+        if [ -z "$_CLI_HIST_KEEP" ] || "$_CLI_HIST_KEEP" "$line"; then
+          _CLI_HIST="$_CLI_HIST$line$_CLI_NL"; _CLI_HIST_N=$((_CLI_HIST_N + 1))
+        fi;;
+      esac
     else
       IFS= read -r line || [ -n "$line" ] || break
     fi

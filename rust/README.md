@@ -395,9 +395,15 @@ fn main() {
   few words about it), and `.before(|line| ...)`, which sees every line first and returns
   `Line::Done` (dealt with, or not to be run) or `Line::Run(line)` (this line, or another in
   its place).
+  - `.history_filter(|line| ...)` says which lines may be remembered. A command that takes a
+    secret on its line, `login --token ...`, should not be: answer `false` for it and the line
+    is run, but Up and Ctrl-R never bring it back and it is not written to the history file.
+  - The history file is made for its owner alone (mode 0600). One that is there already keeps
+    the mode it has.
 - `clikit::Editor` is the line editor alone, for a prompt that has nothing to do with clap:
   `Editor::new().history_file(path).completer(|before| ...)`, then `editor.read("> ")` gives
-  `Read::Line(text)`, `Read::Interrupted` (Ctrl-C on an empty line) or `Read::End`.
+  `Read::Line(text)`, `Read::Interrupted` (Ctrl-C on an empty line) or `Read::End`. It has the
+  same `.history_filter(|line| ...)`.
   - The completer returns candidates for the word being typed, and a word is what a shell
     takes as one: `"Annual re` is one word, and the candidate `Annual report` goes in as
     `"Annual report"`. `Candidate::new(text, about).insert(other)` puts something else on the

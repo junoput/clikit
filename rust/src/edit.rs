@@ -1,9 +1,9 @@
 //! A one-line editor with Tab completion, used by `input`, by the interactive prompt, and by
 //! programs that have a prompt of their own ([`Editor`]).
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::ctx::{self, Theme, BOLD, CYAN, DIM, RESET};
 use crate::keys::{Key, Keys};
@@ -455,6 +455,20 @@ pub enum Read {
 }
 
 type Completer<'a> = Box<dyn Fn(&str) -> Completion + 'a>;
+type Keep<'a> = Box<dyn Fn(&str) -> bool + 'a>;
+
+/// Open a history file to add a line to it. A new file is for its owner alone: a history holds
+/// what was typed, and that is nobody else's to read.
+fn open_history(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
 
 /// A line editor for a program with a prompt of its own: a shell, a console, a REPL.
 ///
@@ -481,6 +495,7 @@ pub struct Editor<'a> {
     history: Vec<String>,
     file: Option<PathBuf>,
     complete: Completer<'a>,
+    keep: Option<Keep<'a>>,
 }
 
 impl Default for Editor<'_> {
@@ -491,7 +506,7 @@ impl Default for Editor<'_> {
 
 impl<'a> Editor<'a> {
     pub fn new() -> Editor<'a> {
-        Editor { history: Vec::new(), file: None, complete: Box::new(|_| Completion::default()) }
+        Editor { history: Vec::new(), file: None, complete: Box::new(|_| Completion::default()), keep: None }
     }
 
     /// What Tab offers. The function gets the text before the cursor and returns candidates:
@@ -504,13 +519,32 @@ impl<'a> Editor<'a> {
 
     /// Keep the history in a file: its lines are read now, and every line that is entered is
     /// added to it. A file that cannot be read or written is no error: the history then lasts
-    /// as long as the program.
+    /// as long as the program. The file is made for its owner alone (mode 0600 on Unix); one
+    /// that is there already keeps the mode it has.
     pub fn history_file(mut self, path: impl Into<PathBuf>) -> Editor<'a> {
         let path = path.into();
         if let Ok(text) = std::fs::read_to_string(&path) {
-            self.history.extend(text.lines().filter(|line| !line.trim().is_empty()).map(String::from));
+            let kept = |line: &&str| !line.trim().is_empty() && self.keep.as_ref().map_or(true, |keep| keep(line));
+            self.history.extend(text.lines().filter(kept).map(String::from));
         }
         self.file = Some(path);
+        self
+    }
+
+    /// Say which lines the history may hold: the function gets a line as it was typed, and a
+    /// line it answers `false` for is not remembered. Up, Down and Ctrl-R never bring such a
+    /// line back, and it is not written to the history file. For a line that holds a secret:
+    ///
+    /// ```
+    /// let editor = clikit::Editor::new().history_filter(|line| !line.contains("--token"));
+    /// # let _ = editor;
+    /// ```
+    ///
+    /// Lines read from a history file go through the same function. Without one, every line
+    /// is remembered.
+    pub fn history_filter(mut self, keep: impl Fn(&str) -> bool + 'a) -> Editor<'a> {
+        self.history.retain(|line| keep(line));
+        self.keep = Some(Box::new(keep));
         self
     }
 
@@ -519,14 +553,18 @@ impl<'a> Editor<'a> {
         &self.history
     }
 
-    /// Add a line to the history, unless it is blank or the same as the one before.
+    /// Add a line to the history, unless it is blank, the same as the one before, or one that
+    /// [`Editor::history_filter`] keeps out.
     pub fn remember(&mut self, line: &str) {
         if line.trim().is_empty() || self.history.last().is_some_and(|last| last == line) {
             return;
         }
+        if self.keep.as_ref().is_some_and(|keep| !keep(line)) {
+            return;
+        }
         self.history.push(line.to_string());
         if let Some(path) = &self.file {
-            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+            if let Ok(mut file) = open_history(path) {
                 let _ = writeln!(file, "{line}");
             }
         }

@@ -382,6 +382,25 @@ fn shell_with_a_prompt_a_first_look_and_completion_of_its_own() {
 }
 
 #[test]
+fn shell_leaves_out_of_its_history_what_the_program_says() {
+    use clikit::clap::Shell;
+    let file = std::env::temp_dir().join(format!("clikit-shell-history-{}", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let mut seen = Vec::new();
+    // The line with the secret is run; Up then brings back the line before it.
+    Session::new(Mode::Rich).env("CLI_INTERACTIVE", "1").stdin("list\nadd s3cret\n\x1b[A\nexit\n").run(|| {
+        Shell::<Todo>::new()
+            .history_file(&file)
+            .history_filter(|line| !line.starts_with("add "))
+            .run(|todo| seen.push(todo.command));
+    });
+    let list = || Action::List { all: false };
+    assert_eq!(seen, [list(), Action::Add { text: "s3cret".into(), priority: 2 }, list()]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "list\nexit\n", "and it is not in the file");
+    std::fs::remove_file(&file).unwrap();
+}
+
+#[test]
 fn interactive_history() {
     let add = |text: &str| Action::Add { text: text.into(), priority: 2 };
     assert_eq!(typed("add a\n\x1b[A\nexit\n").0, [add("a"), add("a")]);

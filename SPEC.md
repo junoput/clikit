@@ -479,6 +479,13 @@ repeated as it was.
 An implementation may offer more than this table: the Rust one moves by words, searches the
 history with Ctrl-R and scrolls a line that is longer than the terminal.
 
+The history is the lines that were entered at the prompt. A program may name a function that
+sees each line before it is remembered and says whether it may be (`history_filter`): a line
+with a password or a token on it should not. A line that is left out is run like any other,
+but Up, Down and a search never bring it back, and it is never written to a file. An
+implementation that keeps the history in a file from one run to the next (the Rust one can)
+makes that file for its owner alone, mode 0600.
+
 Tab completion works like a menu. The first Tab collects the candidates that start with what
 was typed and puts the first one in its place (Shift-Tab: the last); more Tabs step through
 them and wrap around. While stepping, the candidates are shown on a row under the line, the

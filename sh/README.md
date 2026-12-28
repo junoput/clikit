@@ -437,6 +437,14 @@ cli_run "$@"
 - `todo -i`: interactive mode. Type commands at a prompt. Tab and Shift-Tab step through the
   commands, and after a command through its options; up and down recall earlier lines; Enter on an
   empty line opens a menu; Ctrl-C drops the line, and on an empty line leaves the prompt. Piped input works too: `printf 'add x\nlist\n' | todo -i`.
+- `cli_history_filter FUNCTION` keeps lines out of what up and down recall: the function gets
+  each line that was typed and returns 1 for one that must not be remembered, such as a
+  command that takes a password. The line is still run.
+
+  ```sh
+  no_secrets() { case $1 in login*) return 1;; esac; }
+  cli_history_filter no_secrets
+  ```
 
 A command that declares no options, in an app with no global options, receives its arguments
 untouched, so it can do its own parsing.

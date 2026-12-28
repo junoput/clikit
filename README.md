@@ -129,7 +129,8 @@ drop a line.
 ![A prompt completing a file name: the candidates as a list, each with a few words about it](docs/img/editor.svg)
 
 For a program that is a shell itself (Rust): completion from your program with a list of what
-each candidate is, names with spaces quoted for you, history kept in a file, Ctrl-R, long lines.
+each candidate is, names with spaces quoted for you, history kept in a file that is private to
+its owner, lines with a secret kept out of that history, Ctrl-R, long lines.
 
 ### Output into a buffer, and as styled runs
 

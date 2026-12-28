@@ -352,6 +352,7 @@ fn complete(command: &Command, before: &str) -> Vec<String> {
 }
 
 type More<'a> = Box<dyn Fn(&str) -> Completion + 'a>;
+type Keep<'a> = Box<dyn Fn(&str) -> bool + 'a>;
 
 /// What [`Shell::before`] decides about a line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -391,6 +392,7 @@ pub struct Shell<'a, T: Parser> {
     before: Box<dyn FnMut(&str) -> Line + 'a>,
     complete: More<'a>,
     history: Option<std::path::PathBuf>,
+    keep: Option<Keep<'a>>,
     parser: std::marker::PhantomData<T>,
 }
 
@@ -407,6 +409,7 @@ impl<'a, T: Parser> Shell<'a, T> {
             before: Box::new(|line| Line::Run(line.to_string())),
             complete: Box::new(|_| Completion::default()),
             history: None,
+            keep: None,
             parser: std::marker::PhantomData,
         }
     }
@@ -436,8 +439,30 @@ impl<'a, T: Parser> Shell<'a, T> {
     }
 
     /// Keep the history of the prompt in this file, from one run of the program to the next.
+    /// The file is made for its owner alone (mode 0600 on Unix).
     pub fn history_file(mut self, path: impl Into<std::path::PathBuf>) -> Shell<'a, T> {
         self.history = Some(path.into());
+        self
+    }
+
+    /// Say which lines the history may hold: the function gets each line as it was typed,
+    /// before anything remembers it, and a line it answers `false` for is left out. Up, Down
+    /// and Ctrl-R never bring such a line back, and it is not written to the history file.
+    /// For a command that takes a secret on its line:
+    ///
+    /// ```no_run
+    /// # use clap::Parser;
+    /// # #[derive(Parser)] enum Todo { List }
+    /// # fn run(_: Todo) {}
+    /// clikit::clap::Shell::<Todo>::new()
+    ///     .history_file(".todo_history")
+    ///     .history_filter(|line| !line.trim_start().starts_with("login"))
+    ///     .run(run);
+    /// ```
+    ///
+    /// The line is still run. See [`clikit::Editor::history_filter`](crate::Editor::history_filter).
+    pub fn history_filter(mut self, keep: impl Fn(&str) -> bool + 'a) -> Shell<'a, T> {
+        self.keep = Some(Box::new(keep));
         self
     }
 
@@ -459,6 +484,9 @@ impl<'a, T: Parser> Shell<'a, T> {
             }
             completion
         });
+        if let Some(keep) = self.keep.take() {
+            editor = editor.history_filter(keep);
+        }
         if let Some(path) = self.history.take() {
             editor = editor.history_file(path);
         }
