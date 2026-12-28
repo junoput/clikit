@@ -315,6 +315,42 @@ enum Remote {
     Remove { name: String },
 }
 
+/// The same program with an option that goes with every command.
+#[derive(Parser, Debug, PartialEq)]
+#[command(name = "box")]
+struct Quiet {
+    #[arg(long, global = true)]
+    quiet: bool,
+    #[command(subcommand)]
+    command: Nested,
+}
+
+#[test]
+fn agent_errors_list_the_commands_of_the_command_that_was_reached() {
+    let refused = |args: &[&str]| {
+        let mut result = Ok(());
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        let run = Session::new(Mode::Agent).run(|| result = clikit::clap::try_parse_from::<Quiet>(args).map(|_| ()));
+        assert_eq!((result, run.out.as_str()), (Err(2), ""));
+        run.err
+    };
+    assert_eq!(refused(&["box", "lst"]), "error: unknown command 'lst'; commands: remote list\n");
+    // Inside `remote` the commands to choose from are its own, not those of the program.
+    assert_eq!(refused(&["box", "remote", "ad"]), "error: unknown command 'ad'; commands: add remove\n");
+    assert_eq!(refused(&["box", "--quiet", "remote", "ad"]), "error: unknown command 'ad'; commands: add remove\n");
+    // What comes after the wrong word was never reached.
+    assert_eq!(refused(&["box", "lst", "remote"]), "error: unknown command 'lst'; commands: remote list\n");
+    // No command at all: clap's first line stops before the list.
+    assert_eq!(
+        refused(&["box", "--quiet"]),
+        "error: 'box' requires a subcommand but one was not provided; commands: remote list\n"
+    );
+    assert_eq!(
+        refused(&["box", "remote", "--quiet"]),
+        "error: 'box remote' requires a subcommand but one was not provided; commands: add remove\n"
+    );
+}
+
 #[test]
 fn shell_with_a_prompt_a_first_look_and_completion_of_its_own() {
     use clikit::clap::{Line, Shell};

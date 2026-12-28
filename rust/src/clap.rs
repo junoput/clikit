@@ -77,8 +77,15 @@ pub fn try_parse_from<T: Parser>(args: impl IntoIterator<Item = impl Into<String
         }
         ErrorKind::InvalidSubcommand => {
             let wrong = error.get(ContextKind::InvalidSubcommand).map(|v| v.to_string()).unwrap_or_default();
-            let names: Vec<&str> = visible_subcommands(&command).map(|c| c.get_name()).collect();
-            msg(Level::Error, &format!("unknown command '{wrong}'; commands: {}", names.join(" ")));
+            // The commands to choose from are those of the command the line had reached by then.
+            let reached = args.iter().skip(1).position(|arg| *arg == wrong).map_or(args.len(), |at| at + 1);
+            let names = commands_at(&command, &args[..reached]);
+            msg(Level::Error, &format!("unknown command '{wrong}'; commands: {names}"));
+            Err(2)
+        }
+        ErrorKind::MissingSubcommand => {
+            let names = commands_at(&command, &args);
+            msg(Level::Error, &format!("{}; commands: {names}", agent_error(ErrorKind::MissingSubcommand, &error)));
             Err(2)
         }
         kind => {
@@ -160,6 +167,16 @@ fn subcommand_path(command: &Command, args: &[String]) -> Vec<String> {
 
 fn visible_subcommands(command: &Command) -> impl Iterator<Item = &Command> {
     command.get_subcommands().filter(|c| !c.is_hide_set() && c.get_name() != "help")
+}
+
+/// The names of the commands inside the command that a command line names: of the program
+/// itself, or of the last of the subcommands on the line.
+fn commands_at(command: &Command, args: &[String]) -> String {
+    let mut current = command;
+    for name in subcommand_path(command, args) {
+        current = current.find_subcommand(&name).unwrap_or(current);
+    }
+    visible_subcommands(current).map(|c| c.get_name()).collect::<Vec<_>>().join(" ")
 }
 
 fn value_name(arg: &Arg) -> String {
