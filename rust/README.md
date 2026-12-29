@@ -253,7 +253,8 @@ one line per finished task and one each time the total passes a quarter; an agen
 failures and one line at the end.
 
 `spin` shows a spinner but cannot hide what the closure prints itself. To run something quietly,
-make it a program and use `spin_command`.
+make it a program and use `spin_command`. When the closure fails, its error is shown under the
+cross; an agent gets it on one line, `error: Linking failed (4.2s): missing symbol: main`.
 
 Escape cancels a question with `PromptError::Cancelled`. `wizard` uses that to step back:
 

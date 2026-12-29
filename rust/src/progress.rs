@@ -202,7 +202,8 @@ fn announce(label: &str) {
 
 /// Show a spinner while `work` runs, then a tick or a cross with the time it took.
 ///
-/// The error of a failed run is shown under the cross. Anything `work` prints itself is not
+/// The error of a failed run is shown under the cross. An agent gets it on the line of the
+/// error: `error: LABEL failed (4.2s): the error`. Anything `work` prints itself is not
 /// hidden; to run another program quietly, use [`spin_command`].
 ///
 /// ```
@@ -219,8 +220,16 @@ pub fn spin<T, E: Display>(label: impl Display, work: impl FnOnce() -> Result<T,
     match &result {
         Ok(_) => msg(Level::Ok, &format!("{label} ({})", since(start))),
         Err(error) => {
-            msg(Level::Error, &format!("{label} failed ({})", since(start)));
-            show_output(&error.to_string());
+            let failed = format!("{label} failed ({})", since(start));
+            let said = error.to_string();
+            if ctx::theme().mode == Mode::Agent {
+                // One line holds it all: a line with nothing before it says nothing to an agent.
+                let said = said.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ");
+                msg(Level::Error, &if said.is_empty() { failed } else { format!("{failed}: {said}") });
+            } else {
+                msg(Level::Error, &failed);
+                show_output(&said);
+            }
         }
     }
     result

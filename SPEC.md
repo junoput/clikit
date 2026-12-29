@@ -469,6 +469,12 @@ repeated as it was.
   indented by two spaces. An agent gets the output unindented and only its last 40 lines, after
   `(last 40 of N lines)`.
 
+An implementation may also put the spinner around a function of the program (the Rust one
+does). What fails then has no output and no status, only the text of its error. People get
+`error "LABEL failed (DURATION)"` and the text under it, indented like output. An agent gets
+one line, `error: LABEL failed (DURATION): TEXT`, with the lines of a longer text joined by
+spaces.
+
 ### Prompts (drawn on standard error; the answer goes to standard output)
 
 **With keys** (rich mode at a terminal, or `CLI_INTERACTIVE=1`):

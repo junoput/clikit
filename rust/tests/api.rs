@@ -13,8 +13,30 @@ fn spin_reports_success_and_failure() {
     });
     let lines: Vec<&str> = run.err.lines().collect();
     assert!(lines[0].starts_with("ok: Thinking ("), "{}", run.err);
+    // An agent gets the error on the line that says what failed.
     assert!(lines[1].starts_with("error: Linking failed ("), "{}", run.err);
-    assert_eq!(lines[2], "missing symbol: main");
+    assert!(lines[1].ends_with("): missing symbol: main"), "{}", run.err);
+    assert_eq!(lines.len(), 2, "{}", run.err);
+}
+
+#[test]
+fn spin_gives_an_agent_one_line_and_people_the_error_under_it() {
+    let failed = |mode, text: &'static str| {
+        let run = capture(mode, || assert!(clikit::spin("Sync", || Err::<(), _>(text)).is_err()));
+        run.err
+    };
+    // The lines of a longer error are joined.
+    let err = failed(Mode::Agent, "no route\r\n  to host\n\n");
+    assert!(err.starts_with("error: Sync failed (") && err.ends_with("): no route to host\n"), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+    // An error that says nothing adds nothing.
+    let err = failed(Mode::Agent, "");
+    assert!(err.starts_with("error: Sync failed (") && err.ends_with(")\n"), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+    // For people the error stands under the line, as before.
+    let err = failed(Mode::Plain, "no route\nto host");
+    assert!(err.starts_with("[....] Sync\n[ERROR] Sync failed ("), "{err}");
+    assert!(err.ends_with(")\n  no route\n  to host\n"), "{err}");
 }
 
 #[test]
