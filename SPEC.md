@@ -139,6 +139,29 @@ spaces.
 
 An agent gets the rows tab-separated whatever the options.
 
+#### Text from somewhere else
+
+Every call prints its text as it is given. Text that the program did not write, a name read
+from a file or a message from another system, can hold anything: an escape sequence that
+clears the screen, a line break in the middle of a row. `plain T` prints `T` made safe to
+show:
+
+- a control character becomes a space: U+0000-001F (escape, tab and the line breaks among
+  them), U+007F-009F, and the line and paragraph separators U+2028 and U+2029;
+- the characters that turn the direction of the text around are dropped: U+202A-202E and
+  U+2066-2069.
+
+So no escape sequence reaches a terminal (what is left of one is ordinary text: ` [2J`), and
+the text stays on one line. Everything else in it stays as it is, and the result is the same
+in every mode. It is for the program to call: a cell may hold colours the program put there
+itself, and only the program knows which text is its own.
+
+One thing is done without asking, because an agent tells cells and rows apart by tabs and line
+ends. In agent mode `table` and `kv` print a tab, a line feed or a carriage return inside a
+cell, a key or a value as a space, and `table` trims the cell after that. A row is then one
+line with the cells it was given. Other control characters are left for `plain`, and for
+people nothing changes.
+
 #### Sparklines and meters
 
 Both print one line that is made to sit in a cell of a `table` or a `kv`.
@@ -446,6 +469,12 @@ repeated as it was.
   indented by two spaces. An agent gets the output unindented and only its last 40 lines, after
   `(last 40 of N lines)`.
 
+An implementation may also put the spinner around a function of the program (the Rust one
+does). What fails then has no output and no status, only the text of its error. People get
+`error "LABEL failed (DURATION)"` and the text under it, indented like output. An agent gets
+one line, `error: LABEL failed (DURATION): TEXT`, with the lines of a longer text joined by
+spaces.
+
 ### Prompts (drawn on standard error; the answer goes to standard output)
 
 **With keys** (rich mode at a terminal, or `CLI_INTERACTIVE=1`):
@@ -478,6 +507,13 @@ repeated as it was.
 
 An implementation may offer more than this table: the Rust one moves by words, searches the
 history with Ctrl-R and scrolls a line that is longer than the terminal.
+
+The history is the lines that were entered at the prompt. A program may name a function that
+sees each line before it is remembered and says whether it may be (`history_filter`): a line
+with a password or a token on it should not. A line that is left out is run like any other,
+but Up, Down and a search never bring it back, and it is never written to a file. An
+implementation that keeps the history in a file from one run to the next (the Rust one can)
+makes that file for its owner alone, mode 0600.
 
 Tab completion works like a menu. The first Tab collects the candidates that start with what
 was typed and puts the first one in its place (Shift-Tab: the last); more Tabs step through
@@ -585,6 +621,18 @@ Help for one command is `todo add <text>  Add a task` followed by its options, t
 go with every command, then its examples as `e.g. EXAMPLE`, all indented by two spaces. An
 unknown command gives `error: unknown command 'lst'; commands: add list` and status 2.
 
+Any other command line that cannot be run gives an agent one line on standard error, and status
+2. How a command line is parsed belongs to each implementation, and so do the words of that
+line. But it is all an agent gets, so it holds what it takes to put the command line right:
+the arguments that are missing and where they go, the values an option takes, the option that
+was meant. With clap:
+
+```
+error: missing --text <TEXT>, <LABEL>; usage: notes tag --text <TEXT> <LABEL>
+error: invalid value 'nope' for '--by <BY>'; one of: date, name, size
+error: unexpected argument '--revers' found; did you mean '--reverse'?
+```
+
 People get a page with headings, in bold in rich mode, and the left column of each list in cyan
 and padded to its longest entry:
 
@@ -631,7 +679,8 @@ $ select Fruit apple banana cherry
 | `= N` | the expected exit status of the last call; 0 when absent |
 
 In input and expected lines, `\e` is escape, `\t` tab, `\r` carriage return, `\s` a space and
-`\b` backspace (the DEL character). In a call, `\e` is an escape character too. An expected line
+`\b` backspace (the DEL character). In a call, `\e`, `\t`, `\r` and `\b` are those characters
+too, `\n` is a line feed, and `\u{202E}` is the character with that number. An expected line
 that ends in `\c` has no newline after it.
 `<T>` stands for any duration. Cases run in the `conformance` directory, and the `tree -p` and
 `browse` cases read the files in `conformance/files`.
@@ -655,7 +704,8 @@ are the two that exist.
 add a case, write its `[mode] name`, `%`, `$` and `<` lines, run it, and read the diff: it records
 what the reference does, right or wrong.
 
-What the cases do not cover: animation frames, `die` and `require` (they exit), wizards and the
-interactive prompt (each implementation tests its own), and real terminals.
+What the cases do not cover: animation frames, `die` and `require` (they exit), wizards, the
+interactive prompt and the errors of a command line that cannot be parsed (each implementation
+tests its own), and real terminals.
 `conformance/terminal.py` covers one thing there: it starts every key-driven prompt in a
 pseudo-terminal, presses Ctrl-C, and checks that the terminal is left the way it was found.

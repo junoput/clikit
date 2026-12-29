@@ -82,6 +82,38 @@ pub(crate) fn truncate(text: &str, width: usize) -> &str {
     }
 }
 
+/// `text` as one cell of one row: a tab or a line break in it becomes a space. An agent's rows
+/// are made of this, so that nothing inside a cell can end the cell or the row.
+pub(crate) fn one_line(text: &str) -> String {
+    text.replace(['\t', '\n', '\r'], " ")
+}
+
+/// Text from somewhere else, made safe to print: a name read from a file, a message that came
+/// from another system. Such text can hold anything; an escape sequence in it would clear the
+/// screen or recolour what follows, and a line break would split a row.
+///
+/// - Every control character becomes a space: U+0000-001F (escape, tab and the line breaks
+///   among them), U+007F-009F, and the line and paragraph separators U+2028 and U+2029. What
+///   is left of an escape sequence is ordinary text, and the whole is one line.
+/// - The characters that turn the direction of the text around (U+202A-202E, U+2066-2069)
+///   are dropped.
+///
+/// Nothing here calls it for you: a cell may hold colours you put there with [`style`], and
+/// only your program knows which text is its own. Call it on the text that is not.
+///
+/// ```
+/// let name = "Corner Shop\x1b[2J\tLtd.\n";
+/// assert_eq!(clikit::plain(name), "Corner Shop [2J Ltd. ");
+/// clikit::table(&[["Name", "Due"], [clikit::plain(name).as_str(), "12.50"]]);
+/// ```
+///
+/// [`style`]: crate::style
+pub fn plain(text: impl std::fmt::Display) -> String {
+    let turns = |c: &char| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    text.to_string().chars().filter(|c| !turns(c)).map(|c| if breaks(c) { ' ' } else { c }).collect()
+}
+
 /// A number of bytes as text: `512 B`, `4.2 KB`, `28.0 GB`. Steps of 1024, one decimal, rounded.
 ///
 /// ```

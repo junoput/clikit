@@ -83,6 +83,7 @@ each call in each mode.
 | `tree(&rows)` | `cli_tree` | a tree of paths; a row is `[path, note]` |
 | `tree_dir(dir)`, `Tree::new().depth(2).hidden(true).print_dir(dir)` | `cli_tree -p` | the files under a directory as a tree |
 | `style("bold red", text)` | `cli_style` | returns the styled `String` |
+| `plain(text)` | `cli_plain` | text from somewhere else as a `String` that is safe to print: control characters become spaces |
 | `Timer::start()`, `.elapsed()`, `.ms()` | `cli_timer_*` | a stopwatch |
 | `time(label, \|\| ...)` | `cli_time` | run a closure and report how long it took |
 | `countdown(seconds, label)` | `cli_countdown` | wait, showing the seconds left |
@@ -252,7 +253,8 @@ one line per finished task and one each time the total passes a quarter; an agen
 failures and one line at the end.
 
 `spin` shows a spinner but cannot hide what the closure prints itself. To run something quietly,
-make it a program and use `spin_command`.
+make it a program and use `spin_command`. When the closure fails, its error is shown under the
+cross; an agent gets it on one line, `error: Linking failed (4.2s): missing symbol: main`.
 
 Escape cancels a question with `PromptError::Cancelled`. `wizard` uses that to step back:
 
@@ -282,6 +284,26 @@ clikit::wizard(
 ```
 
 Each step offers the earlier answer as the default, so going back shows what was chosen.
+
+## Text that is not yours
+
+What is passed to this crate is printed as it is. A name that was read from a file, or came
+from another system, may hold an escape sequence, which clears the screen or colours what
+follows, or a line break, which splits a row. `plain` makes such text safe to print:
+
+```rust
+let name = clikit::plain(&record.name);       // "Corner Shop\x1b[2J\tLtd." becomes "Corner Shop [2J Ltd."
+clikit::table(&[["Name", "Due"], [name.as_str(), "12.50"]]);
+```
+
+Every control character becomes a space, and the characters that turn the direction of the
+text around (U+202A-202E, U+2066-2069) are dropped. Nothing calls it for you: a cell may hold
+colours of your own (`style("green", "online")`), and only your program knows which text is
+its own.
+
+One thing is done without asking. An agent tells cells and rows apart by tabs and line ends,
+so for an agent `table` and `kv` print a tab or a line break inside a cell as a space: a row is
+always one line with the cells it was given.
 
 ## Into a buffer, and as styled runs
 
@@ -377,7 +399,15 @@ fn main() {
 - `--agent`, `--plain` and `--no-color` work anywhere on the command line. They are removed
   before clap sees the arguments, so an application cannot use those three names itself.
 - In agent mode, `--help` prints every command and option in one compact page (`agent_help`),
-  and an error is one line, for example `error: unknown command 'lst'; commands: add list`.
+  and an error is one line that says what to change, because an agent has to put its command
+  line right by itself:
+
+  ```
+  error: unknown command 'lst'; commands: add list
+  error: missing --text <TEXT>, <LABEL>; usage: notes tag --text <TEXT> <LABEL>
+  error: invalid value 'nope' for '--by <BY>'; one of: date, name, size
+  error: unexpected argument '--revers' found; did you mean '--reverse'?
+  ```
 - `clikit::clap::interactive::<Todo>(run)` is a prompt that runs the application's commands until
   `exit`. Tab and Shift-Tab step through the commands, and after a command through its options
   or the commands inside it; up and down recall earlier lines; an empty line opens a menu of the
@@ -387,9 +417,15 @@ fn main() {
   few words about it), and `.before(|line| ...)`, which sees every line first and returns
   `Line::Done` (dealt with, or not to be run) or `Line::Run(line)` (this line, or another in
   its place).
+  - `.history_filter(|line| ...)` says which lines may be remembered. A command that takes a
+    secret on its line, `login --token ...`, should not be: answer `false` for it and the line
+    is run, but Up and Ctrl-R never bring it back and it is not written to the history file.
+  - The history file is made for its owner alone (mode 0600). One that is there already keeps
+    the mode it has.
 - `clikit::Editor` is the line editor alone, for a prompt that has nothing to do with clap:
   `Editor::new().history_file(path).completer(|before| ...)`, then `editor.read("> ")` gives
-  `Read::Line(text)`, `Read::Interrupted` (Ctrl-C on an empty line) or `Read::End`.
+  `Read::Line(text)`, `Read::Interrupted` (Ctrl-C on an empty line) or `Read::End`. It has the
+  same `.history_filter(|line| ...)`.
   - The completer returns candidates for the word being typed, and a word is what a shell
     takes as one: `"Annual re` is one word, and the candidate `Annual report` goes in as
     `"Annual report"`. `Candidate::new(text, about).insert(other)` puts something else on the
@@ -434,6 +470,9 @@ for threads there holds here.
 - `table`, `kv`, `boxed`, `timeline` and `tree` measure what a terminal shows: colour codes
   take no room (a cell may be `style("green", "online")`), emoji and CJK two columns. A coloured
   cell that has to be cut loses its colour.
+- Text is printed as it is given, escape codes and line breaks included: `plain` is yours to
+  call. Only an agent's `table` and `kv` rows are kept whole without it, and only against tabs
+  and line breaks; `timeline`, `tree`, `list` and `boxed` print for an agent what they get.
 - `tree_dir` does not follow symbolic links to directories; `browse` opens them when asked.
 - While a `Progress`, a `Tasks` group or a `Live` block is on the screen, what this crate
   prints (status lines and content) goes above it. What you print yourself, or a child process prints, lands in the

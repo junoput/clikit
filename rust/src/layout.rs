@@ -3,7 +3,7 @@
 use std::fmt::Display;
 
 use crate::ctx::{self, Mode, BOLD, CYAN, DIM, GRAY, RESET};
-use crate::text::{len, pad, width};
+use crate::text::{len, one_line, pad, width};
 
 /// A blank line, for people only.
 pub fn nl() {
@@ -101,7 +101,8 @@ pub fn list_numbered<S: AsRef<str>>(items: &[S]) {
     print_list(items, true);
 }
 
-/// Aligned `key: value` lines.
+/// Aligned `key: value` lines. An agent gets each pair on one line, whatever is in it: a tab
+/// or a line break in a key or a value becomes a space.
 pub fn kv<K: AsRef<str>, V: AsRef<str>>(pairs: &[(K, V)]) {
     let t = ctx::theme_out();
     let w = pairs.iter().map(|(key, _)| width(key.as_ref())).max().unwrap_or(0);
@@ -109,7 +110,7 @@ pub fn kv<K: AsRef<str>, V: AsRef<str>>(pairs: &[(K, V)]) {
     for (key, value) in pairs {
         let (key, value) = (key.as_ref(), value.as_ref());
         if t.mode == Mode::Agent {
-            text.push_str(&format!("{key}: {value}\n"));
+            text.push_str(&format!("{}: {}\n", one_line(key), one_line(value)));
         } else {
             let key = pad(&format!("{key}:"), w + 1);
             text.push_str(&format!("  {}{key}{} {value}\n", t.c(DIM), t.c(RESET)));
@@ -174,7 +175,10 @@ impl Table {
     }
 
     /// Print the rows. Cells are plain text; they are trimmed and aligned. At a terminal a
-    /// table wider than the screen has its widest columns cut. Agents get tab-separated rows.
+    /// table wider than the screen has its widest columns cut. Agents get tab-separated rows,
+    /// and a row stays a row whatever is in its cells: a tab or a line break inside a cell
+    /// becomes a space. For people a cell is printed as it is given; see [`plain`](crate::plain)
+    /// for text that is not your own.
     pub fn print<R: AsRef<[C]>, C: AsRef<str>>(&self, rows: &[R]) {
         let t = ctx::theme_out();
         if rows.is_empty() {
@@ -194,8 +198,10 @@ impl Table {
             .collect();
         let mut text = String::new();
         if t.mode == Mode::Agent {
+            // A tab inside a cell would start another cell, and a line break another row.
             for row in &rows {
-                text.push_str(&format!("{}\n", row.join("\t")));
+                let cells: Vec<String> = row.iter().map(|cell| one_line(cell).trim_matches(' ').to_string()).collect();
+                text.push_str(&format!("{}\n", cells.join("\t")));
             }
             ctx::out(&text);
             return;

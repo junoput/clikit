@@ -4,7 +4,7 @@
 //! agent needs and what the shell implementation gives for free:
 //!
 //! - [`parse`]: `--agent`, `--plain` and `--no-color` anywhere on the command line; in agent
-//!   mode, help is one compact page and errors are one line.
+//!   mode, help is one compact page and an error is one line that says what to change.
 //! - [`agent_help`]: that compact page, for any `clap::Command`.
 //! - [`page`]: the application as plain data ([`Help`]), which that page is printed from.
 //! - [`interactive`]: a prompt that runs the application's commands until `exit`.
@@ -27,7 +27,7 @@
 //! }
 //! ```
 
-use ::clap::error::{ContextKind, ErrorKind};
+use ::clap::error::{ContextKind, ContextValue, ErrorKind};
 use ::clap::{Arg, Command, Parser};
 
 use crate::ctx::{self, Mode, CYAN, RESET};
@@ -77,17 +77,53 @@ pub fn try_parse_from<T: Parser>(args: impl IntoIterator<Item = impl Into<String
         }
         ErrorKind::InvalidSubcommand => {
             let wrong = error.get(ContextKind::InvalidSubcommand).map(|v| v.to_string()).unwrap_or_default();
-            let names: Vec<&str> = visible_subcommands(&command).map(|c| c.get_name()).collect();
-            msg(Level::Error, &format!("unknown command '{wrong}'; commands: {}", names.join(" ")));
+            // The commands to choose from are those of the command the line had reached by then.
+            let reached = args.iter().skip(1).position(|arg| *arg == wrong).map_or(args.len(), |at| at + 1);
+            let names = commands_at(&command, &args[..reached]);
+            msg(Level::Error, &format!("unknown command '{wrong}'; commands: {names}"));
             Err(2)
         }
-        _ => {
-            // clap's first line says what is wrong; the usage and tips that follow are for people.
-            let text = error.render().to_string();
-            let first = text.lines().next().unwrap_or("invalid arguments");
-            msg(Level::Error, first.strip_prefix("error: ").unwrap_or(first));
+        ErrorKind::MissingSubcommand => {
+            let names = commands_at(&command, &args);
+            msg(Level::Error, &format!("{}; commands: {names}", agent_error(ErrorKind::MissingSubcommand, &error)));
             Err(2)
         }
+        kind => {
+            msg(Level::Error, &agent_error(kind, &error));
+            Err(2)
+        }
+    }
+}
+
+/// A usage error as the one line an agent gets. clap's first line says what is wrong, and the
+/// usage and tips that follow are for people. But sometimes what it takes to put the command
+/// line right is on the lines that follow: which arguments are missing, which values an option
+/// takes, which option was meant. That is brought up into the one line.
+fn agent_error(kind: ErrorKind, error: &::clap::Error) -> String {
+    let text = error.render().to_string();
+    let first = text.lines().next().unwrap_or("invalid arguments");
+    let first = first.strip_prefix("error: ").unwrap_or(first);
+    let known = |kind| match error.get(kind) {
+        Some(ContextValue::String(one)) => vec![one.clone()],
+        Some(ContextValue::Strings(several)) => several.clone(),
+        Some(ContextValue::StyledStr(styled)) => vec![styled.to_string()],
+        _ => Vec::new(),
+    };
+    match kind {
+        // The first line only announces a list: name the arguments, and show where they go.
+        ErrorKind::MissingRequiredArgument if !known(ContextKind::InvalidArg).is_empty() => {
+            let usage = known(ContextKind::Usage).concat();
+            let usage: Vec<&str> = usage.trim_start_matches("Usage:").split_whitespace().collect();
+            let usage = if usage.is_empty() { String::new() } else { format!("; usage: {}", usage.join(" ")) };
+            format!("missing {}{usage}", known(ContextKind::InvalidArg).join(", "))
+        }
+        ErrorKind::InvalidValue if !known(ContextKind::ValidValue).is_empty() => {
+            format!("{first}; one of: {}", known(ContextKind::ValidValue).join(", "))
+        }
+        ErrorKind::UnknownArgument if !known(ContextKind::SuggestedArg).is_empty() => {
+            format!("{first}; did you mean '{}'?", known(ContextKind::SuggestedArg).concat())
+        }
+        _ => first.to_string(),
     }
 }
 
@@ -131,6 +167,16 @@ fn subcommand_path(command: &Command, args: &[String]) -> Vec<String> {
 
 fn visible_subcommands(command: &Command) -> impl Iterator<Item = &Command> {
     command.get_subcommands().filter(|c| !c.is_hide_set() && c.get_name() != "help")
+}
+
+/// The names of the commands inside the command that a command line names: of the program
+/// itself, or of the last of the subcommands on the line.
+fn commands_at(command: &Command, args: &[String]) -> String {
+    let mut current = command;
+    for name in subcommand_path(command, args) {
+        current = current.find_subcommand(&name).unwrap_or(current);
+    }
+    visible_subcommands(current).map(|c| c.get_name()).collect::<Vec<_>>().join(" ")
 }
 
 fn value_name(arg: &Arg) -> String {
@@ -306,6 +352,7 @@ fn complete(command: &Command, before: &str) -> Vec<String> {
 }
 
 type More<'a> = Box<dyn Fn(&str) -> Completion + 'a>;
+type Keep<'a> = Box<dyn Fn(&str) -> bool + 'a>;
 
 /// What [`Shell::before`] decides about a line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -345,6 +392,7 @@ pub struct Shell<'a, T: Parser> {
     before: Box<dyn FnMut(&str) -> Line + 'a>,
     complete: More<'a>,
     history: Option<std::path::PathBuf>,
+    keep: Option<Keep<'a>>,
     parser: std::marker::PhantomData<T>,
 }
 
@@ -361,6 +409,7 @@ impl<'a, T: Parser> Shell<'a, T> {
             before: Box::new(|line| Line::Run(line.to_string())),
             complete: Box::new(|_| Completion::default()),
             history: None,
+            keep: None,
             parser: std::marker::PhantomData,
         }
     }
@@ -390,8 +439,30 @@ impl<'a, T: Parser> Shell<'a, T> {
     }
 
     /// Keep the history of the prompt in this file, from one run of the program to the next.
+    /// The file is made for its owner alone (mode 0600 on Unix).
     pub fn history_file(mut self, path: impl Into<std::path::PathBuf>) -> Shell<'a, T> {
         self.history = Some(path.into());
+        self
+    }
+
+    /// Say which lines the history may hold: the function gets each line as it was typed,
+    /// before anything remembers it, and a line it answers `false` for is left out. Up, Down
+    /// and Ctrl-R never bring such a line back, and it is not written to the history file.
+    /// For a command that takes a secret on its line:
+    ///
+    /// ```no_run
+    /// # use clap::Parser;
+    /// # #[derive(Parser)] enum Todo { List }
+    /// # fn run(_: Todo) {}
+    /// clikit::clap::Shell::<Todo>::new()
+    ///     .history_file(".todo_history")
+    ///     .history_filter(|line| !line.trim_start().starts_with("login"))
+    ///     .run(run);
+    /// ```
+    ///
+    /// The line is still run. See [`clikit::Editor::history_filter`](crate::Editor::history_filter).
+    pub fn history_filter(mut self, keep: impl Fn(&str) -> bool + 'a) -> Shell<'a, T> {
+        self.keep = Some(Box::new(keep));
         self
     }
 
@@ -413,6 +484,9 @@ impl<'a, T: Parser> Shell<'a, T> {
             }
             completion
         });
+        if let Some(keep) = self.keep.take() {
+            editor = editor.history_filter(keep);
+        }
         if let Some(path) = self.history.take() {
             editor = editor.history_file(path);
         }

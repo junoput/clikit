@@ -97,8 +97,21 @@ check "agent kv" "name: ana${NL}role: dev" "$(cli_kv name ana role dev)"
 check "agent table is tab separated" "Name${TAB}Role${NL}Ana${TAB}dev" "$(cli_table 'Name | Role' 'Ana | dev')"
 check "agent timeline is the events in order" "1${TAB}a${TAB}x${NL}2${TAB}b${TAB}y${TAB}from: a" "$(cli_timeline '2|b|y|a' '1|a|x')"
 
+check "agent table: a cell cannot break a row" "Ana B${TAB}first second${NL}x${TAB}y" "$(cli_table -H "Ana${TAB}B | first${NL}second" " x${TAB}|${NL}y ")"
+check "agent table: rows of a file with carriage returns" "a${TAB}b${NL}c${TAB}d" "$(printf 'a|b\r\nc|d\r\n' | cli_table)"
+check "agent table: cells apart by tabs stay apart" "a${TAB}b c" "$(cli_table -s "$TAB" "a${TAB}b c")"
+check "agent kv: a pair cannot break a line" "no te: a b" "$(cli_kv "no${TAB}te" "a${NL}b")"
+check "plain: C0 and DEL become spaces" "a [2Jb c d" "$(cli_plain "a${ESC}[2Jb${TAB}c"$'\177'"d")"
+check "plain: C1 and the Unicode line breaks become spaces" "x y z p q r" "$(cli_plain $'x\302\205y\302\233z p\342\200\250q\342\200\251r')"
+check "plain: what turns the text around is dropped" "rstuv" "$(cli_plain $'r\342\200\256s\342\201\246t\342\201\251u\342\200\252v')"
+KEPT=$'w\302\240\303\251 k\342\200\246l\342\200\260m\342\201\245n\342\201\252o \346\227\245\346\234\254\350\252\236 \360\237\223\261'
+check "plain: their neighbours stay, and text whose bytes look like theirs" "$KEPT" "$(cli_plain "$KEPT")"
+check "plain: several words, and a line of its own" "a b c${NL}d" "$(cli_plain a "b${NL}c"; cli_plain d)"
+check "plain run as a command" "a b" "$("$SH" "$LIB" plain "a${TAB}b")"
+
 cli_mode plain
 check "plain header" "${NL}== Title ==" "$(cli_header Title)"
+check "plain table and kv print a cell as it is given" "  a${TAB}b${NL}  k: a${TAB}b" "$(cli_table -H "a${TAB}b"; cli_kv k "a${TAB}b")"
 check "plain list" "  - a${NL}  - b" "$(cli_list a b)"
 check "list from stdin" "  - a${NL}  - b" "$(printf 'a\nb\n' | cli_list)"
 check "numbered list aligns" "   9. i${NL}  10. j" "$(cli_list -n a b c d e f g h i j | tail -2)"
@@ -408,6 +421,11 @@ check "repl: help completes commands" "todo add - Add a task" "$(printf 'help a\
 check "repl: up recalls the last line" "list 1${NL}list 1" "$(printf 'list a\n\033[A\nexit\n' | cli_run -i 2>/dev/null)"
 check "repl: up up down" "list 1${NL}list 2${NL}list 2" "$(printf 'list a\nlist a b\n\033[A\033[A\033[B\nexit\n' | cli_run -i 2>/dev/null)"
 check "repl: down brings the draft back" "list 1${NL}list 3" "$(printf 'list a\nlist x y z\033[A\033[B\nexit\n' | cli_run -i 2>/dev/null)"
+no_secrets() { case $1 in *secret*) return 1;; esac; }
+cli_history_filter no_secrets
+check "repl: a line the filter leaves out is run, and up does not bring it back" "list 1${NL}list 2${NL}list 1" "$(printf 'list a\nlist secret b\n\033[A\nexit\n' | cli_run -i 2>/dev/null)"
+cli_history_filter
+check "repl: without a filter every line is remembered" "list 1${NL}list 2${NL}list 2" "$(printf 'list a\nlist secret b\n\033[A\nexit\n' | cli_run -i 2>/dev/null)"
 check "repl: the menu row shows the candidates" "add  list  raw-args  fail  help  exit" "$(printf '\t\nexit\n' | cli_run -i 2>&1 >/dev/null | strip | tr '\r' '\n' | sed -n 's/  *$//; /^add  /p' | head -1)"
 check "repl: Ctrl-C drops the line and goes on" "list 0" "$(printf 'add milk\003list\n\003' | cli_run -i 2>/dev/null)"
 check "repl: Ctrl-C on an empty line leaves" "" "$(printf '\003list\n' | cli_run -i 2>/dev/null)"

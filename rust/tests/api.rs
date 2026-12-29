@@ -13,8 +13,30 @@ fn spin_reports_success_and_failure() {
     });
     let lines: Vec<&str> = run.err.lines().collect();
     assert!(lines[0].starts_with("ok: Thinking ("), "{}", run.err);
+    // An agent gets the error on the line that says what failed.
     assert!(lines[1].starts_with("error: Linking failed ("), "{}", run.err);
-    assert_eq!(lines[2], "missing symbol: main");
+    assert!(lines[1].ends_with("): missing symbol: main"), "{}", run.err);
+    assert_eq!(lines.len(), 2, "{}", run.err);
+}
+
+#[test]
+fn spin_gives_an_agent_one_line_and_people_the_error_under_it() {
+    let failed = |mode, text: &'static str| {
+        let run = capture(mode, || assert!(clikit::spin("Sync", || Err::<(), _>(text)).is_err()));
+        run.err
+    };
+    // The lines of a longer error are joined.
+    let err = failed(Mode::Agent, "no route\r\n  to host\n\n");
+    assert!(err.starts_with("error: Sync failed (") && err.ends_with("): no route to host\n"), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+    // An error that says nothing adds nothing.
+    let err = failed(Mode::Agent, "");
+    assert!(err.starts_with("error: Sync failed (") && err.ends_with(")\n"), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+    // For people the error stands under the line, as before.
+    let err = failed(Mode::Plain, "no route\nto host");
+    assert!(err.starts_with("[....] Sync\n[ERROR] Sync failed ("), "{err}");
+    assert!(err.ends_with(")\n  no route\n  to host\n"), "{err}");
 }
 
 #[test]
@@ -158,6 +180,33 @@ fn tables_measure_what_a_terminal_shows() {
 }
 
 #[test]
+fn text_from_somewhere_else_is_made_safe_to_print() {
+    // A control character becomes a space: C0 and DEL, C1, the two Unicode line breaks.
+    assert_eq!(clikit::plain("a\x1b[2Jb\tc\x7fd"), "a [2Jb c d");
+    assert_eq!(clikit::plain("x\u{85}y\u{9b}z p\u{2028}q\u{2029}r"), "x y z p q r");
+    // What turns the direction of the text around is dropped.
+    assert_eq!(clikit::plain("r\u{202E}s\u{2066}t\u{2069}u\u{202A}v"), "rstuv");
+    // Their neighbours stay (a no-break space, U+2026, U+2030, U+2065, U+206A), and so does
+    // text whose bytes look like theirs.
+    let kept = "w\u{a0}é k\u{2026}l\u{2030}m\u{2065}n\u{206A}o 日本語 📱";
+    assert_eq!(clikit::plain(kept), kept);
+    assert_eq!(clikit::plain(format_args!("{}\n", 42)), "42 ", "anything that can be printed");
+}
+
+#[test]
+fn an_agents_rows_hold_whatever_is_in_a_cell() {
+    let print = || {
+        clikit::table(&[["Name", "Note"], ["Ana\tB", "first\r\nsecond"]]);
+        clikit::Table::new().header(false).border(true).print(&[[" x\t", "\ny "]]);
+        clikit::kv(&[("no\tte", "a\nb")]);
+    };
+    assert_eq!(capture(Mode::Agent, print).out, "Name\tNote\nAna B\tfirst  second\nx\ty\nno te: a b\n");
+    // For people a cell is printed as it is given: what is in it is the program's to decide.
+    assert_eq!(capture(Mode::Plain, || clikit::kv(&[("k", "a\tb")])).out, "  k: a\tb\n");
+    assert_eq!(capture(Mode::Plain, || clikit::table(&[["a\tb"]])).out, "  a\tb\n  --\n");
+}
+
+#[test]
 fn each_stream_has_its_own_mode() {
     let run =
         Session::new(Mode::Plain).env("CLI_MODE_STDERR", "rich").env("NO_COLOR", "1").env("LANG", "en_US.UTF-8").run(
@@ -201,6 +250,38 @@ fn editor_completes_with_descriptions_and_keeps_its_history() {
         let mut editor = Editor::new();
         assert_eq!((editor.read("> "), editor.read("> ")), (Read::Line("one".into()), Read::End));
     });
+    std::fs::remove_file(&file).unwrap();
+}
+
+#[test]
+fn editor_leaves_out_of_its_history_what_the_program_says() {
+    use clikit::{Editor, Read};
+    let file = std::env::temp_dir().join(format!("clikit-history-filter-{}", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let no_token = |line: &str| !line.contains("--token");
+    // A line; one with a secret; Up and Enter; Ctrl-R, a search for the secret and Enter; a line.
+    let keys = "list\nlogin --token s3cret\n\x1b[A\n\x12s3c\nexit\n";
+    Session::new(Mode::Rich).env("CLI_INTERACTIVE", "1").env("NO_COLOR", "1").stdin(keys).run(|| {
+        let mut editor = Editor::new().history_file(&file).history_filter(no_token);
+        assert_eq!(editor.read("> "), Read::Line("list".into()));
+        assert_eq!(editor.read("> "), Read::Line("login --token s3cret".into()), "the line is read all the same");
+        assert_eq!(editor.read("> "), Read::Line("list".into()), "Up: the line before the one that was left out");
+        assert_eq!(editor.read("> "), Read::Line("exit".into()), "the search found nothing to run");
+        editor.remember("login --token again");
+        assert_eq!(editor.history(), ["list", "exit"]);
+    });
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "list\nexit\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode & 0o077, 0, "a new history file is for its owner alone, and this one is {mode:o}");
+    }
+    // A file from an earlier run may hold such a line. It is not read back in, whichever is
+    // named first, the file or the filter.
+    std::fs::write(&file, "list\nlogin --token old\nexit\n").unwrap();
+    assert_eq!(Editor::new().history_file(&file).history_filter(no_token).history(), ["list", "exit"]);
+    assert_eq!(Editor::new().history_filter(no_token).history_file(&file).history(), ["list", "exit"]);
     std::fs::remove_file(&file).unwrap();
 }
 

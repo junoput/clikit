@@ -129,7 +129,8 @@ drop a line.
 ![A prompt completing a file name: the candidates as a list, each with a few words about it](docs/img/editor.svg)
 
 For a program that is a shell itself (Rust): completion from your program with a list of what
-each candidate is, names with spaces quoted for you, history kept in a file, Ctrl-R, long lines.
+each candidate is, names with spaces quoted for you, history kept in a file that is private to
+its owner, lines with a secret kept out of that history, Ctrl-R, long lines.
 
 ### Output into a buffer, and as styled runs
 
@@ -142,7 +143,8 @@ place already resolved.
 
 ### And the small things
 
-Durations (`3m 07s`), sizes (`27.9 GB`), stopwatches, the terminal's width, whether colours are on.
+Durations (`3m 07s`), sizes (`27.9 GB`), stopwatches, the terminal's width, whether colours are on,
+and text from somewhere else made safe to print: no escape codes, no line breaks.
 
 ## Implementations
 
@@ -152,7 +154,7 @@ Durations (`3m 07s`), sizes (`27.9 GB`), stopwatches, the terminal's width, whet
 | Rust (1.75+) | [`rust/`](rust/README.md) | programs, with or without clap | a git dependency on this repository |
 
 Both print the same bytes for the same call. [`SPEC.md`](SPEC.md) is the contract, and
-[`conformance/cases.txt`](conformance/cases.txt) holds 493 cases that both test suites run.
+[`conformance/cases.txt`](conformance/cases.txt) holds 508 cases that both test suites run.
 
 ## Try it
 

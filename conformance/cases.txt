@@ -10,7 +10,8 @@
 #   = N                  the expected exit status of the last call (default 0)
 #
 # Escapes in input and expected lines: \e escape, \t tab, \r carriage return, \s space,
-# \b backspace (the DEL character). In a call, \e is an escape character too.
+# \b backspace (the DEL character). In a call, \e \t \r \b are those characters too, \n is a
+# line feed, and \u{202E} is the character with that number.
 # An expected line ending in \c has no newline after it.
 # <T> stands for any duration (12ms, 4.2s, 3s).
 # Every case runs with COLUMNS=80, LANG=en_US.UTF-8 and no terminal.
@@ -4855,3 +4856,75 @@ $ help zzz
 ![ERROR] unknown command 'zzz'
 !Run 'todo help' to see every command.
 = 2
+
+[plain] plain: control characters become spaces
+$ plain "Corner Shop\e[2J\tLtd.\nSecond line\r\bend"
+|Corner Shop [2J Ltd. Second line  end
+
+[rich] plain: what is left of a colour is text
+$ plain "\e[31mred\e[0m" and "\e]0;title\e\\"
+| [31mred [0m and  ]0;title \
+
+[agent] plain: the same for an agent
+$ plain "a\tb\nc"
+|a b c
+
+[plain] plain: control characters past U+007F, and the two separators of lines
+$ plain "x\u{80}y\u{85}z\u{9B}w\u{9F}v" "p\u{2028}q\u{2029}r"
+|x y z w v p q r
+
+[plain] plain: what turns the direction of the text around is dropped
+$ plain "abc\u{202E}def\u{202A}\u{202B}\u{202C}\u{202D}ghi\u{2066}\u{2067}jkl\u{2068}\u{2069}"
+|abcdefghijkl
+
+[plain] plain: other text is left as it is
+$ plain "Zoë & Søren — 日本語 📱 naïve… 100‰ ¡ ⁰" "  two  spaces  "
+|Zoë & Søren — 日本語 📱 naïve… 100‰ ¡ ⁰   two  spaces \s
+
+[plain] plain: nothing to print is an empty line
+$ plain
+$ plain ""
+|
+|
+
+[agent] table: a cell cannot break a row
+$ table "Name | Note" "Ana\tB | first\nsecond" "Li | windows\r\n" "\tUma\t | \n"
+|Name\tNote
+|Ana B\tfirst second
+|Li\twindows
+|Uma\t
+
+[agent] table: a tab may still separate the cells
+$ table -s "\t" "Name\tNote" "Ana\ta b\r" "Li\t"
+|Name\tNote
+|Ana\ta b
+|Li\t
+
+[agent] table: an escape code in a cell is for the program to take out
+$ table -H "Corner Shop\e[2J\tLtd. | 12.50"
+|Corner Shop\e[2J Ltd.\t12.50
+
+[plain] table: for people a cell is printed as it is given
+$ table -H "a\tb | c"
+|  a\tb  c
+
+[rich] table: for people a cell is printed as it is given
+$ table -H "a\tb | c"
+|  a\tb  c
+
+[agent] kv: a pair cannot break a line
+$ kv note "first\nsecond\tthird" "a\tkey" "windows\r" plain value
+|note: first second third
+|a key: windows\s
+|plain: value
+
+[plain] kv: for people a value is printed as it is given
+$ kv note "a\tb"
+|  note: a\tb
+
+[agent] live: the rows of a block hold too
+$ live kv note "first\nsecond"
+$ live table -H "a\tb | c"
+$ live_done
+!note: first second
+!a b\tc

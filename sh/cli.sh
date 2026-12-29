@@ -40,7 +40,7 @@ _CLI_KEY_INT='' _CLI_GOT_INT='' _CLI_INT_TEXT='' _CLI_SPLIT='' _CLI_MODE_OUT=pla
 _CLI_W='' _CLI_W_AT='' _CLI_LIVE_CLEAR='' _CLI_LIVE_TEXT='' _CLI_K_AT=0
 _CLI_L_ON='' _CLI_L_LAST='' _CLI_L_SHOWN='' _CLI_L_AT='' _CLI_L_DRAWN=0
 _CLI_K_T0='' _CLI_K_TITLE='' _CLI_K_N=0 _CLI_K_DRAWN=0 _CLI_K_FRAME=0 _CLI_K_Q=0 _CLI_K_DONE=0 _CLI_K_FAILED=0
-_CLI_HIST='' _CLI_HIST_N=0 _CLI_EDIT_LIST='' _CLI_STTY='' _CLI_TRAP='' _CLI_UNREAD=''
+_CLI_HIST='' _CLI_HIST_N=0 _CLI_HIST_KEEP='' _CLI_EDIT_LIST='' _CLI_STTY='' _CLI_TRAP='' _CLI_UNREAD=''
 _CLI_F_N=0 _CLI_F_TOP=0 _CLI_F_FS=0 _CLI_F_DOT=0 _CLI_F_DIRS=0 _CLI_V_N=0
 _CLI_ESC_WAIT=1
 if [ -n "${ZSH_VERSION:-}" ]; then
@@ -180,6 +180,23 @@ cli_style() {  # cli_style "bold red" TEXT...   styles: bold dim italic underlin
   printf '%s%s%s\n' "$seq" "$*" "$CLI_RESET"
 }
 
+cli_plain() {  # cli_plain TEXT...   TEXT made safe to print: control characters become spaces
+  # For text from somewhere else: a name read from a file, a message from another system. An
+  # escape sequence in it cannot reach the terminal, and it stays on one line.
+  #   control characters (U+0000-001F, U+007F-009F) and U+2028, U+2029    → a space
+  #   the characters that turn the direction of text (U+202A-202E, U+2066-2069)    → dropped
+  local LC_ALL=C s="$*" c2=$'\302' e2=$'\342'
+  local b80=$'\200' b81=$'\201' b9f=$'\237' ba6=$'\246' ba8=$'\250' ba9=$'\251' baa=$'\252' bae=$'\256'
+  s=${s//[[:cntrl:]]/ }                 # byte by byte: U+0000-001F and U+007F
+  case $s in *[!\ -~]*)                 # the others are two and three bytes of UTF-8
+    s=${s//${c2}[$b80-$b9f]/ }          # U+0080-009F
+    s=${s//$e2${b80}[$ba8$ba9]/ }       # U+2028, U+2029
+    s=${s//$e2${b80}[$baa-$bae]/}       # U+202A-202E
+    s=${s//$e2${b81}[$ba6-$ba9]/};;     # U+2066-2069
+  esac
+  printf '%s\n' "$s"
+}
+
 # ── small helpers (results come back in $_CLI_R, so no subshells) ────────────
 
 _cli_rep() {  # CHAR COUNT
@@ -260,6 +277,11 @@ _cli_pad() {  # TEXT WIDTH   pad on the right, counting columns, not bytes
   _cli_len "$1"
   if [ "$_CLI_R" -lt "$2" ]; then printf -v gap '%*s' $(($2 - _CLI_R)) ''; fi
   _CLI_R="$1$gap"
+}
+
+_cli_flat() {  # TEXT → $_CLI_R   a tab or a line break in it made a space: one cell of an agent's row
+  _CLI_R=$1
+  case $_CLI_R in *["$_CLI_TAB$_CLI_NL$_CLI_CR"]*) _CLI_R=${_CLI_R//["$_CLI_TAB$_CLI_NL$_CLI_CR"]/ };; esac
 }
 
 _cli_trim() {  # TEXT
@@ -472,8 +494,8 @@ cli_list() {  # cli_list [-n] ITEM...   (or items on stdin) bullets; -n numbers 
 
 cli_kv() {  # cli_kv KEY VALUE [KEY VALUE]...   aligned "key: value" lines
   local w=0 i=1 k=''
-  if [ "$_CLI_MODE" = agent ]; then
-    while [ $# -ge 2 ]; do printf '%s: %s\n' "$1" "$2"; shift 2; done
+  if [ "$_CLI_MODE" = agent ]; then  # one line for each pair, whatever is in it
+    while [ $# -ge 2 ]; do _cli_flat "$1"; k=$_CLI_R; _cli_flat "$2"; printf '%s: %s\n' "$k" "$_CLI_R"; shift 2; done
     return 0
   fi
   for k in "$@"; do
@@ -621,11 +643,11 @@ cli_table() {  # cli_table [-s SEP] [-a ALIGN] [-k COLUMN]... [-b] [-H] HEADER R
   fi
   if [ "$rows" -eq 0 ]; then return 0; fi
 
-  if [ "$_CLI_MODE" = agent ]; then  # tab-separated, nothing else
+  if [ "$_CLI_MODE" = agent ]; then  # tab-separated, nothing else; no cell can break its row
     while [ "$r" -lt "$rows" ]; do
       r=$((r + 1)); eval "rest=\$_cli_row$r"; unset "_cli_row$r"; line=''
       while :; do
-        _cli_trim "${rest%%"$sep"*}"; line="$line$_CLI_R"
+        _cli_flat "${rest%%"$sep"*}"; _cli_trim "$_CLI_R"; line="$line$_CLI_R"
         case $rest in *"$sep"*) rest=${rest#*"$sep"}; line="$line$_CLI_TAB";; *) break;; esac
       done
       printf '%s\n' "$line"
@@ -2935,6 +2957,13 @@ cli_run() {  # cli_run "$@"   parse the command line and run the matching comman
 
 _cli_ps() { _CLI_R="$CLI_CYAN$_CLI_APP$CLI_RESET> "; }  # the prompt of cli_interactive
 
+cli_history_filter() {  # cli_history_filter [FUNCTION]   FUNCTION LINE says which lines cli_interactive may remember
+  # FUNCTION gets a line as it was typed; with a status other than 0 the line is left out of the
+  # history, so that up and down never bring it back: a line that holds a password, say. The
+  # line is still run. Without FUNCTION every line is remembered again.
+  _CLI_HIST_KEEP=${1:-}
+}
+
 cli_interactive() {  # cli_interactive   a prompt that runs the app's commands until "exit"
   # Tab and Shift-Tab step through the commands, and after a command through its options.
   local line='' words='' w='' rc=0 ps='' name fn desc width=0
@@ -2947,7 +2976,11 @@ cli_interactive() {  # cli_interactive   a prompt that runs the app's commands u
       _CLI_KEY_INT=1; _cli_edit "$ps" line || { _CLI_KEY_INT=''; break; }
       _CLI_KEY_INT=''
       line=$_CLI_R
-      case $line in *[![:space:]]*) _CLI_HIST="$_CLI_HIST$line$_CLI_NL"; _CLI_HIST_N=$((_CLI_HIST_N + 1));; esac
+      case $line in *[![:space:]]*)
+        if [ -z "$_CLI_HIST_KEEP" ] || "$_CLI_HIST_KEEP" "$line"; then
+          _CLI_HIST="$_CLI_HIST$line$_CLI_NL"; _CLI_HIST_N=$((_CLI_HIST_N + 1))
+        fi;;
+      esac
     else
       IFS= read -r line || [ -n "$line" ] || break
     fi
