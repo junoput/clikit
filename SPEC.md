@@ -139,6 +139,29 @@ spaces.
 
 An agent gets the rows tab-separated whatever the options.
 
+#### Text from somewhere else
+
+Every call prints its text as it is given. Text that the program did not write, a name read
+from a file or a message from another system, can hold anything: an escape sequence that
+clears the screen, a line break in the middle of a row. `plain T` prints `T` made safe to
+show:
+
+- a control character becomes a space: U+0000-001F (escape, tab and the line breaks among
+  them), U+007F-009F, and the line and paragraph separators U+2028 and U+2029;
+- the characters that turn the direction of the text around are dropped: U+202A-202E and
+  U+2066-2069.
+
+So no escape sequence reaches a terminal (what is left of one is ordinary text: ` [2J`), and
+the text stays on one line. Everything else in it stays as it is, and the result is the same
+in every mode. It is for the program to call: a cell may hold colours the program put there
+itself, and only the program knows which text is its own.
+
+One thing is done without asking, because an agent tells cells and rows apart by tabs and line
+ends. In agent mode `table` and `kv` print a tab, a line feed or a carriage return inside a
+cell, a key or a value as a space, and `table` trims the cell after that. A row is then one
+line with the cells it was given. Other control characters are left for `plain`, and for
+people nothing changes.
+
 #### Sparklines and meters
 
 Both print one line that is made to sit in a cell of a `table` or a `kv`.
@@ -650,7 +673,8 @@ $ select Fruit apple banana cherry
 | `= N` | the expected exit status of the last call; 0 when absent |
 
 In input and expected lines, `\e` is escape, `\t` tab, `\r` carriage return, `\s` a space and
-`\b` backspace (the DEL character). In a call, `\e` is an escape character too. An expected line
+`\b` backspace (the DEL character). In a call, `\e`, `\t`, `\r` and `\b` are those characters
+too, `\n` is a line feed, and `\u{202E}` is the character with that number. An expected line
 that ends in `\c` has no newline after it.
 `<T>` stands for any duration. Cases run in the `conformance` directory, and the `tree -p` and
 `browse` cases read the files in `conformance/files`.

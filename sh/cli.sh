@@ -180,6 +180,23 @@ cli_style() {  # cli_style "bold red" TEXT...   styles: bold dim italic underlin
   printf '%s%s%s\n' "$seq" "$*" "$CLI_RESET"
 }
 
+cli_plain() {  # cli_plain TEXT...   TEXT made safe to print: control characters become spaces
+  # For text from somewhere else: a name read from a file, a message from another system. An
+  # escape sequence in it cannot reach the terminal, and it stays on one line.
+  #   control characters (U+0000-001F, U+007F-009F) and U+2028, U+2029    → a space
+  #   the characters that turn the direction of text (U+202A-202E, U+2066-2069)    → dropped
+  local LC_ALL=C s="$*" c2=$'\302' e2=$'\342'
+  local b80=$'\200' b81=$'\201' b9f=$'\237' ba6=$'\246' ba8=$'\250' ba9=$'\251' baa=$'\252' bae=$'\256'
+  s=${s//[[:cntrl:]]/ }                 # byte by byte: U+0000-001F and U+007F
+  case $s in *[!\ -~]*)                 # the others are two and three bytes of UTF-8
+    s=${s//${c2}[$b80-$b9f]/ }          # U+0080-009F
+    s=${s//$e2${b80}[$ba8$ba9]/ }       # U+2028, U+2029
+    s=${s//$e2${b80}[$baa-$bae]/}       # U+202A-202E
+    s=${s//$e2${b81}[$ba6-$ba9]/};;     # U+2066-2069
+  esac
+  printf '%s\n' "$s"
+}
+
 # ── small helpers (results come back in $_CLI_R, so no subshells) ────────────
 
 _cli_rep() {  # CHAR COUNT
@@ -260,6 +277,11 @@ _cli_pad() {  # TEXT WIDTH   pad on the right, counting columns, not bytes
   _cli_len "$1"
   if [ "$_CLI_R" -lt "$2" ]; then printf -v gap '%*s' $(($2 - _CLI_R)) ''; fi
   _CLI_R="$1$gap"
+}
+
+_cli_flat() {  # TEXT → $_CLI_R   a tab or a line break in it made a space: one cell of an agent's row
+  _CLI_R=$1
+  case $_CLI_R in *["$_CLI_TAB$_CLI_NL$_CLI_CR"]*) _CLI_R=${_CLI_R//["$_CLI_TAB$_CLI_NL$_CLI_CR"]/ };; esac
 }
 
 _cli_trim() {  # TEXT
@@ -472,8 +494,8 @@ cli_list() {  # cli_list [-n] ITEM...   (or items on stdin) bullets; -n numbers 
 
 cli_kv() {  # cli_kv KEY VALUE [KEY VALUE]...   aligned "key: value" lines
   local w=0 i=1 k=''
-  if [ "$_CLI_MODE" = agent ]; then
-    while [ $# -ge 2 ]; do printf '%s: %s\n' "$1" "$2"; shift 2; done
+  if [ "$_CLI_MODE" = agent ]; then  # one line for each pair, whatever is in it
+    while [ $# -ge 2 ]; do _cli_flat "$1"; k=$_CLI_R; _cli_flat "$2"; printf '%s: %s\n' "$k" "$_CLI_R"; shift 2; done
     return 0
   fi
   for k in "$@"; do
@@ -621,11 +643,11 @@ cli_table() {  # cli_table [-s SEP] [-a ALIGN] [-k COLUMN]... [-b] [-H] HEADER R
   fi
   if [ "$rows" -eq 0 ]; then return 0; fi
 
-  if [ "$_CLI_MODE" = agent ]; then  # tab-separated, nothing else
+  if [ "$_CLI_MODE" = agent ]; then  # tab-separated, nothing else; no cell can break its row
     while [ "$r" -lt "$rows" ]; do
       r=$((r + 1)); eval "rest=\$_cli_row$r"; unset "_cli_row$r"; line=''
       while :; do
-        _cli_trim "${rest%%"$sep"*}"; line="$line$_CLI_R"
+        _cli_flat "${rest%%"$sep"*}"; _cli_trim "$_CLI_R"; line="$line$_CLI_R"
         case $rest in *"$sep"*) rest=${rest#*"$sep"}; line="$line$_CLI_TAB";; *) break;; esac
       done
       printf '%s\n' "$line"

@@ -24,6 +24,13 @@ def decode(text):
     return text
 
 
+def in_call(call):
+    """A call as the shell gets it: here \\n is a line feed too, and \\u{202E} the character with that number."""
+    for escape, char in (("\\e", "\x1b"), ("\\t", "\t"), ("\\n", "\n"), ("\\r", "\r"), ("\\b", "\x7f")):
+        call = call.replace(escape, char)
+    return re.sub(r"\\u\{([0-9A-Fa-f]+)\}", lambda found: chr(int(found.group(1), 16)), call)
+
+
 def encode(stream):
     lines = stream.split("\n")
     if lines[-1] == "":
@@ -45,7 +52,7 @@ def run(case):
     env = {name: os.environ[name] for name in ("PATH", "HOME", "TMPDIR") if name in os.environ}
     env.update({"CLI_MODE": case["mode"], "COLUMNS": "80", "LANG": "en_US.UTF-8", "TERM": "xterm"})
     env.update(case["env"])
-    script = '. "%s"\n' % LIB + "".join("cli_%s\n" % call.replace("\\e", "\x1b") for call in case["calls"])
+    script = '. "%s"\n' % LIB + "".join("cli_%s\n" % in_call(call) for call in case["calls"])
     stdin = "".join(decode(line) + "\n" for line in case["stdin"]).encode()
     done = subprocess.run(["/bin/bash", "-c", script], input=stdin, env=env, capture_output=True, cwd=HERE)
     out, err = done.stdout.decode(), done.stderr.decode()

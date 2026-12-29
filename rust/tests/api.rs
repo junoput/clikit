@@ -158,6 +158,33 @@ fn tables_measure_what_a_terminal_shows() {
 }
 
 #[test]
+fn text_from_somewhere_else_is_made_safe_to_print() {
+    // A control character becomes a space: C0 and DEL, C1, the two Unicode line breaks.
+    assert_eq!(clikit::plain("a\x1b[2Jb\tc\x7fd"), "a [2Jb c d");
+    assert_eq!(clikit::plain("x\u{85}y\u{9b}z p\u{2028}q\u{2029}r"), "x y z p q r");
+    // What turns the direction of the text around is dropped.
+    assert_eq!(clikit::plain("r\u{202E}s\u{2066}t\u{2069}u\u{202A}v"), "rstuv");
+    // Their neighbours stay (a no-break space, U+2026, U+2030, U+2065, U+206A), and so does
+    // text whose bytes look like theirs.
+    let kept = "w\u{a0}é k\u{2026}l\u{2030}m\u{2065}n\u{206A}o 日本語 📱";
+    assert_eq!(clikit::plain(kept), kept);
+    assert_eq!(clikit::plain(format_args!("{}\n", 42)), "42 ", "anything that can be printed");
+}
+
+#[test]
+fn an_agents_rows_hold_whatever_is_in_a_cell() {
+    let print = || {
+        clikit::table(&[["Name", "Note"], ["Ana\tB", "first\r\nsecond"]]);
+        clikit::Table::new().header(false).border(true).print(&[[" x\t", "\ny "]]);
+        clikit::kv(&[("no\tte", "a\nb")]);
+    };
+    assert_eq!(capture(Mode::Agent, print).out, "Name\tNote\nAna B\tfirst  second\nx\ty\nno te: a b\n");
+    // For people a cell is printed as it is given: what is in it is the program's to decide.
+    assert_eq!(capture(Mode::Plain, || clikit::kv(&[("k", "a\tb")])).out, "  k: a\tb\n");
+    assert_eq!(capture(Mode::Plain, || clikit::table(&[["a\tb"]])).out, "  a\tb\n  --\n");
+}
+
+#[test]
 fn each_stream_has_its_own_mode() {
     let run =
         Session::new(Mode::Plain).env("CLI_MODE_STDERR", "rich").env("NO_COLOR", "1").env("LANG", "en_US.UTF-8").run(

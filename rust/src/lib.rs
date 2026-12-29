@@ -65,7 +65,7 @@ pub use prompt::{confirm, input, input_with, multiselect, password, pause, selec
 pub use sink::{print, Captured, Handle, Sink};
 pub use spans::{spans, Color, Role, Screen, Span, Style};
 pub use tasks::{Task, Tasks};
-pub use text::{size, split_words};
+pub use text::{plain, size, split_words};
 pub use time::{countdown, duration, time, Timer};
 pub use timeline::{timeline, Timeline};
 pub use tree::{browse, tree, tree_dir, Browse, Tree};

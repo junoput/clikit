@@ -17,6 +17,15 @@ decode() {  # TEXT → $R, with \e \t \r \s \b replaced; a trailing \c means "no
   case $R in *\\c) R=${R%\\c};; *) R="$R$NL";; esac
 }
 
+uchar() {  # HEX → $R   the character with that number, as UTF-8
+  local cp=$((16#$1)) bytes=''
+  if [ "$cp" -lt 128 ]; then printf -v bytes '\\%03o' "$cp"
+  elif [ "$cp" -lt 2048 ]; then printf -v bytes '\\%03o\\%03o' $((192 | cp >> 6)) $((128 | cp & 63))
+  elif [ "$cp" -lt 65536 ]; then printf -v bytes '\\%03o\\%03o\\%03o' $((224 | cp >> 12)) $((128 | cp >> 6 & 63)) $((128 | cp & 63))
+  else printf -v bytes '\\%03o\\%03o\\%03o\\%03o' $((240 | cp >> 18)) $((128 | cp >> 12 & 63)) $((128 | cp >> 6 & 63)) $((128 | cp & 63)); fi
+  printf -v R "$bytes"
+}
+
 reset() { name='' mode='' envs='' cmds='' input='' has_input=0 want_out='' want_err='' want_rc=0; }
 
 finish() {  # run the case collected so far
@@ -53,7 +62,15 @@ while IFS= read -r line || [ -n "$line" ]; do
     '') finish;;
     '['*) finish; mode=${line#\[}; mode=${mode%%\]*}; name=${line#*\] };;
     '% '*) line=${line#% }; envs="${envs}export ${line%%=*}='${line#*=}'$NL";;
-    '$ '*) line=${line//\\e/$ESC}; cmds="${cmds}cli_${line#\$ }$NL";;  # \e in a call is an escape character
+    '$ '*)  # in a call, \e \t \n \r \b are the characters themselves, and \u{202E} is the one with that number
+      line=${line//\\e/$ESC}; line=${line//\\t/$TAB}; line=${line//\\n/$NL}; line=${line//\\r/$CR}; line=${line//\\b/$DEL}
+      while :; do
+        case $line in
+          *'\u{'*'}'*) rest=${line#*\\u\{}; number=${rest%%\}*}; uchar "$number"; line=${line%%\\u\{*}$R${rest#*\}};;
+          *) break;;
+        esac
+      done
+      cmds="${cmds}cli_${line#\$ }$NL";;
     '<'*) line=${line#<}; decode "${line# }"; input="$input$R"; has_input=1;;
     '|'*) decode "${line#|}"; want_out="$want_out$R";;
     '!'*) decode "${line#!}"; want_err="$want_err$R";;

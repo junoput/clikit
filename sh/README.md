@@ -144,6 +144,7 @@ Run `./cli.sh` for this list with each function's arguments.
 | `cli_tree [-a] [-d DEPTH] -p DIR` | the files under a directory as a tree |
 | `cli_indent [N]` | indent stdin |
 | `cli_style "bold red" TEXT` | styled text, plain when colours are off |
+| `cli_plain TEXT...` | text from somewhere else, made safe to print: control characters become spaces |
 
 Tables align themselves: a column that holds only numbers goes to the right, the rest to the left.
 
@@ -163,6 +164,21 @@ cli_table -k Id "Name | State | Id" "$name | online | 00008150-001A2B3C4D5E6F78"
 
 Cells may be coloured (`"$(cli_style green online)"`), and emoji and CJK text take the two
 columns a terminal gives them.
+
+Text that is not your own, a file name or a line from a server, may hold escape codes, which
+clear the screen or colour what follows, and line breaks, which split a row. `cli_plain` makes
+it safe to print: every control character becomes a space, and the characters that turn the
+direction of the text around are dropped.
+
+```sh
+tab=$(printf '\t')
+cli_table -s "$tab" "Name${tab}Due" "$(cli_plain "$name")${tab}12.50"   # no tab is left in the name to split it
+cli_warn "The server said: $(cli_plain "$message")"
+```
+
+It is yours to call, because a cell may hold colours you put there yourself. One thing is done
+without asking: for an agent, `cli_table` and `cli_kv` print a tab or a line break inside a
+cell as a space, so a row is always one line with the cells it was given.
 
 A timeline shows events over time. Each row is `WHEN | TRACK | LABEL | FROM`: a track is whatever
 the events belong to (a device, a branch, an album), and `FROM` is optional and names the track
@@ -468,6 +484,10 @@ untouched, so it can do its own parsing.
 - `cli_table`, `cli_kv`, `cli_box`, `cli_timeline` and `cli_tree` measure what a terminal shows:
   colour codes take no room, emoji and CJK two columns. A coloured cell that has to be cut loses
   its colour.
+- Text is printed as it is given, escape codes and line breaks included: `cli_plain` is yours
+  to call, and it reads its text as UTF-8. Only an agent's `cli_table` and `cli_kv` rows are
+  kept whole without it, and only against tabs and line breaks; `cli_timeline`, `cli_tree`,
+  `cli_list` and `cli_box` print for an agent what they get.
 - `cli_spark` and `cli_meter` round to three decimals and stop at a million million. They take
   each value as one argument: in zsh, `$values` is one word, so keep them in an array.
 - `cli_live` runs the command in a subshell, to catch what it prints: variables it sets are

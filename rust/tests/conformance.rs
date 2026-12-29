@@ -55,6 +55,20 @@ fn decode(text: &str) -> String {
     }
 }
 
+/// In a call, `\e` `\t` `\n` `\r` `\b` are the characters themselves: escape, tab, line feed,
+/// carriage return and DEL. `\u{202E}` is the character with that number.
+fn in_call(text: &str) -> String {
+    let text = text.replace("\\e", "\x1b").replace("\\t", "\t").replace("\\n", "\n");
+    let mut text = text.replace("\\r", "\r").replace("\\b", "\x7f");
+    while let Some((before, rest)) = text.split_once("\\u{") {
+        let (number, after) = rest.split_once('}').expect("\\u{HEX}");
+        let character =
+            u32::from_str_radix(number, 16).ok().and_then(char::from_u32).expect("the number of a character");
+        text = format!("{before}{character}{after}");
+    }
+    text
+}
+
 fn parse(source: &str) -> Vec<Case> {
     let mut cases = Vec::new();
     let mut case: Option<Case> = None;
@@ -177,6 +191,7 @@ fn call(words: &[String], running: &mut Running) -> i32 {
         "step" => clikit::step(text),
         "exec" => return status_of(clikit::exec(&mut command(args))),
         "style" => println_out(&clikit::style(&args[0], args[1..].join(" "))),
+        "plain" => println_out(&clikit::plain(text)),
         "header" => clikit::header(text),
         "hr" => clikit::hr(),
         "nl" => clikit::nl(),
@@ -492,8 +507,7 @@ fn conformance() {
         let run = session.run(|| {
             let mut running = Running::default();
             for line in &case.calls {
-                // `\e` in a call is an escape character.
-                let words = clikit::split_words(&line.replace("\\e", "\x1b")).expect("a well-formed call");
+                let words = clikit::split_words(&in_call(line)).expect("a well-formed call");
                 status = call(&words, &mut running);
             }
         });
